@@ -1,3 +1,4 @@
+<<<<<<< Updated upstream
 import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
@@ -31,3 +32,80 @@ app.use(express.static(clientDir));
 app.listen(port, '0.0.0.0', () => {
   console.log(`CookItUp server listening on port ${port}`);
 });
+=======
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import pool from './db/connection.js';
+import { createDevelopmentUserMiddleware } from './middleware/developmentUser.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import { createInventoryRouter } from './routes/inventoryRoutes.js';
+import { createRecipeRouter } from './routes/recipeRoutes.js';
+
+export function createApp({ database = pool } = {}) {
+  const app = express();
+
+  app.use(helmet());
+  app.use(cors());
+  app.use(express.json());
+
+  app.get('/api/health', async (req, res) => {
+    try {
+      const connection = await database.getConnection();
+      try {
+        await connection.query('SELECT 1');
+      } finally {
+        connection.release();
+      }
+
+      res.json({
+        status: 'healthy',
+        database: 'connected',
+        application: 'CookItUp',
+      });
+    } catch (error) {
+      console.error('Database connection failed:', error.message);
+
+      res.status(503).json({
+        status: 'unhealthy',
+        database: 'disconnected',
+      });
+    }
+  });
+
+  // Shared recipe reads do not depend on a development or authenticated user.
+  app.use('/api/recipes', createRecipeRouter({ database }));
+
+  // Health checks stay independent of application identity. Feature API
+  // routes mounted below this point receive the development user context.
+  if (process.env.NODE_ENV === 'development') {
+    app.use('/api', createDevelopmentUserMiddleware({ database }));
+  }
+
+  app.use('/api/inventory', createInventoryRouter({ database }));
+
+  app.get('/', (req, res) => {
+    res.json({
+      message: 'Welcome to the CookItUp API',
+    });
+  });
+
+  app.use((req, _res, next) => {
+    next({ status: 404, code: 'NOT_FOUND', message: 'Route not found' });
+  });
+  app.use(errorHandler);
+  return app;
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const app = createApp();
+  const server = app.listen(process.env.PORT || 3000, () => {
+    console.log(`CookItUp API running at http://localhost:${process.env.PORT || 3000}`);
+  });
+
+  process.on('SIGINT', async () => {
+    await pool.end();
+    server.close(() => process.exit(0));
+  });
+}
+>>>>>>> Stashed changes

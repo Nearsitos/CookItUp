@@ -19,7 +19,7 @@ export default [
 
   // Server code and root config files (Node)
   {
-    files: ["server/**/*.js", "*.js"],
+    files: ["Server/**/*.js", "*.js"],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: "module",

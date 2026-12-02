@@ -8,6 +8,11 @@
     "node": ">=20"
   },
   "scripts": {
+    "start": "npm --prefix Server start",
+    "dev:server": "npm --prefix Server run dev",
+    "db:migrate": "node Server/db/migrate.js",
+    "db:status": "node Server/db/status.js",
+    "db:seed": "node Server/db/seed.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
