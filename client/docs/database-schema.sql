@@ -1,1 +1,6 @@
-//Placeholder
+-- The authoritative, executable MySQL schema is maintained as numbered
+-- migrations in Server/db/migrations/. Apply it with `npm run db:migrate`.
+-- The original Workbench export is retained at
+-- Server/db/init/001_food_app_schema.sql for reference; it is not the schema
+-- update mechanism for databases managed by the migration runner.
+-- See database/README.md for setup, table overview, and migration workflow.

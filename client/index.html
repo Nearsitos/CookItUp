@@ -218,10 +218,8 @@
             <span>⌘</span>
             <div>
               <strong>Your inventory, your data.</strong>
-              <p>
-                Ingredients are grouped by where you store them. Changes save
-                in this browser, and you can import or export your pantry as
-                JSON.
+              <p id="inventory-storage-note">
+                Ingredients are grouped by where you store them.
               </p>
             </div>
             <button class="text-button" id="export-json">Export JSON ↓</button
@@ -256,6 +254,10 @@
                 aria-label="Search recipes"
               />
             </div>
+            <label class="visually-hidden" for="recipe-category">Filter recipes by category</label>
+            <select id="recipe-category" aria-label="Filter recipes by category">
+              <option value="">All Categories</option>
+            </select>
             <span class="match-caption" id="match-caption"></span>
           </div>
           <div class="pref-notice hidden" id="recipe-pref-notice"></div>
