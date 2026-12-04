@@ -12,7 +12,14 @@ function readStorage(key) {
 
 export function getApiBaseUrl() {
   const configured = globalThis.COOKITUP_CONFIG?.apiBaseUrl ?? readStorage(API_BASE_URL_KEY);
-  return String(configured || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+  if (typeof configured !== "string" || !configured.trim()) return DEFAULT_API_BASE_URL;
+  try {
+    const url = new URL(configured.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return DEFAULT_API_BASE_URL;
+    return url.href.replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_API_BASE_URL;
+  }
 }
 
 export function getDataMode() {
@@ -25,7 +32,8 @@ export function setDataMode(mode) {
     throw new TypeError('Data mode must be "mock" or "api".');
   }
   try {
-    globalThis.localStorage?.setItem(MODE_KEY, mode);
+    if (!globalThis.localStorage) throw new Error("Browser storage is unavailable.");
+    globalThis.localStorage.setItem(MODE_KEY, mode);
   } catch {
     throw new Error("Could not save data mode in browser storage.");
   }

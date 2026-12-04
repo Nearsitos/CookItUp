@@ -13,6 +13,10 @@ import {
   dietLabel,
   emptyPreferences,
 } from "./dietary.js";
+import { getDataMode } from "./config.js";
+import { createInventoryStore } from "./inventoryStore.js";
+import { createRecipeStore } from "./recipeStore.js";
+import { categoryOptions, filterRecipes } from "./recipeFiltering.js";
 const foodEmojis = {
   avocado: "🥑",
   "baby spinach": "🥬",
@@ -78,7 +82,10 @@ function guessNutrition(name) {
 const $ = (selector) => document.querySelector(selector);
 const state = {
   inventory: [],
+  inventoryStatus: "loading",
   recipes: [],
+  recipesStatus: "loading",
+  recipesError: "",
   page: "dashboard",
   search: "",
   sort: "expiry", // most expired first by default
@@ -86,7 +93,6 @@ const state = {
   prefs: emptyPreferences(),
   showHiddenRecipes: false,
 };
-const storageKey = "cookitup-mvp-inventory";
 const preferencesKey = "cookitup-preferences";
 const inventoryCategories = [
   "Meats & Protein",
@@ -198,6 +204,7 @@ const fallbackInventory = [
     unit: "piece",
   },
 ];
+const inventoryStore = createInventoryStore({ fallback: fallbackInventory });
 const fallbackRecipes = [
   {
     id: "spinach-feta-omelet",
@@ -265,53 +272,43 @@ const fallbackRecipes = [
     ],
   },
 ];
+const recipeStore = createRecipeStore({ fallback: fallbackRecipes });
 let toastTimer;
 let editingItemId = null;
 
 async function loadData() {
-  let starterLoaded = false;
   state.prefs = loadPreferences();
-  try {
-    const [inventoryResponse, recipesResponse] = await Promise.all([
-      fetch("./data/inventory.json"),
-      fetch("./data/recipes.json"),
-    ]);
-    if (!inventoryResponse.ok || !recipesResponse.ok)
-      throw new Error("Could not load starter data");
-    state.inventory = await inventoryResponse.json();
-    state.recipes = await recipesResponse.json();
-    starterLoaded = true;
-  } catch (error) {
-    // Keep the prototype usable when opened directly as a file:// URL.
-    state.inventory = structuredClone(fallbackInventory);
-    state.recipes = structuredClone(fallbackRecipes);
-  }
-  const saved = loadSavedInventory();
-  if (saved) state.inventory = saved;
-  else if (!starterLoaded) saveInventory();
+  state.inventoryStatus = "loading";
+  renderInventory();
+  renderRecipes();
+  renderDashboard();
+  const inventoryLoad = inventoryStore.load().catch(() => {});
+  const recipesLoad = loadRecipes();
+  await Promise.all([inventoryLoad, recipesLoad]);
+  state.inventory = inventoryStore.state.items;
+  state.inventoryStatus = inventoryStore.state.status;
   render();
 }
 
-function loadSavedInventory() {
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (!saved) return null;
-    const parsed = JSON.parse(saved);
-    return Array.isArray(parsed) &&
-      parsed.every(
-        (item) => item.name && Number.isFinite(Number(item.quantity)),
-      )
-      ? parsed
-      : null;
-  } catch {
-    return null;
+async function loadRecipes({ renderDuringLoad = false } = {}) {
+  state.recipesStatus = "loading";
+  state.recipesError = "";
+  state.recipes = [];
+  if (renderDuringLoad) {
+    renderRecipes();
+    renderDashboard();
   }
-}
-function saveInventory() {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(state.inventory));
+    state.recipes = await recipeStore.load();
   } catch {
-    /* The current session still works without browser storage. */
+    // The store retains the API error and deliberately leaves API data empty.
+  }
+  state.recipesStatus = recipeStore.state.status;
+  state.recipesError = recipeStore.state.error;
+  state.recipes = recipeStore.state.recipes;
+  if (renderDuringLoad) {
+    renderRecipes();
+    renderDashboard();
   }
 }
 
@@ -396,8 +393,18 @@ function recipeMatch(recipe) {
   return {
     hits,
     missing: recipe.ingredients.length - hits.length,
-    percent: Math.round((hits.length / recipe.ingredients.length) * 100),
+    percent: recipe.ingredients.length
+      ? Math.round((hits.length / recipe.ingredients.length) * 100)
+      : 0,
   };
+}
+function recipeTimeLabel(recipe, unit = "min") {
+  return recipe.time === null ? "Time not listed" : `${recipe.time} ${unit}`;
+}
+function recipeMetricLabel(value, label, unit) {
+  return value === null || value === undefined
+    ? `${label} not listed`
+    : `${formatNumber(value)} ${unit}`;
 }
 // Every recipe, with its pantry match and dietary check. Recipes that fit the
 // user's preferences come first, then diet conflicts, then allergen hits.
@@ -414,8 +421,13 @@ function rankedRecipes() {
         Number(a.diet.flagged) - Number(b.diet.flagged) ||
         b.percent - a.percent ||
         a.missing - b.missing ||
-        a.recipe.time - b.recipe.time,
+        compareRecipeTime(a.recipe.time, b.recipe.time),
     );
+}
+function compareRecipeTime(left, right) {
+  if (left === null) return right === null ? 0 : 1;
+  if (right === null) return -1;
+  return left - right;
 }
 // Recipes that are safe for the user's allergies.
 function allowedRecipes() {
@@ -475,16 +487,20 @@ function renderHeroCarousel() {
         </div>
       </article>
     `,
-    suggested
+    state.recipesStatus === "loading"
+      ? `<article class="featured-recipe"><div class="featured-empty" role="status">Loading recipe ideas…</div></article>`
+      : state.recipesStatus === "error"
+        ? `<article class="featured-recipe"><div class="featured-empty" role="alert"><span>Could not load recipe ideas: ${escapeHtml(state.recipesError)}</span><button type="button" class="text-button" data-retry-recipes>Try again</button></div></article>`
+        : suggested
       ? `
         <article class="featured-recipe featured-recipe--suggested">
           <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${image}')"></div>
           <div class="featured-copy">
-            <div class="featured-kickers"><span class="pantry-match">${suggested.percent}% PANTRY MATCH</span><span>A suggestion</span>${dietFlagsHtml(suggested.diet)}</div>
+            <div class="featured-kickers"><span class="pantry-match">${suggested.recipe.ingredients.length ? `${suggested.percent}% PANTRY MATCH` : "NO INGREDIENT LIST"}</span><span>A suggestion</span>${dietFlagsHtml(suggested.diet)}</div>
             <h2>${escapeHtml(suggested.recipe.name)}</h2>
             <p class="ingredient-caption">KEY INGREDIENTS FROM YOUR PANTRY:</p>
-            <p class="featured-ingredients">${suggested.recipe.ingredients.map(escapeHtml).join(", ")}</p>
-            <div class="featured-meta"><span>◷ &nbsp;${suggested.recipe.time} mins</span><span>♧ &nbsp;${Number(suggested.recipe.servings || 2)} portions</span><span>♨ &nbsp;${formatNumber(Number(suggested.recipe.calories || 400))} kcal</span></div>
+            <p class="featured-ingredients">${suggested.recipe.ingredients.length ? suggested.recipe.ingredients.map(escapeHtml).join(", ") : "No ingredients are listed for this recipe."}</p>
+            <div class="featured-meta"><span>◷ &nbsp;${recipeTimeLabel(suggested.recipe, "mins")}</span><span>♧ &nbsp;${recipeMetricLabel(suggested.recipe.servings, "Servings", "portions")}</span><span>♨ &nbsp;${recipeMetricLabel(suggested.recipe.calories, "Calories", "kcal")}</span></div>
             <button class="button cook-button cook-button--compact" data-recipe="${escapeHtml(suggested.recipe.id)}">Let's Cook ↗</button>
           </div>
         </article>
@@ -492,6 +508,8 @@ function renderHeroCarousel() {
       : `<article class="featured-recipe"><div class="featured-empty">${
           state.recipes.length
             ? "No recipes fit your allergies yet. Check back as more recipes are added."
+          : state.recipesStatus === "ready"
+            ? "No recipes are available yet."
             : "Add ingredients to see a recipe suggestion."
         }</div></article>`,
     `
@@ -660,6 +678,18 @@ function renderInventory() {
   // references is going away — forget it rather than hold a detached node.
   openSwipeRow = null;
   swipeRow = null;
+  syncInventoryControls();
+  const grid = $("#inventory-grid");
+  if (state.inventoryStatus === "loading") {
+    grid.innerHTML = '<p class="inventory-state" role="status">Loading inventory…</p>';
+    $("#inventory-footer").textContent = "";
+    return;
+  }
+  if (state.inventoryStatus === "error") {
+    grid.innerHTML = `<div class="inventory-state inventory-state--error" role="alert"><strong>Could not load inventory.</strong><p>${escapeHtml(inventoryStore.state.error)}</p><button type="button" class="button secondary" data-retry-inventory>Try again</button></div>`;
+    $("#inventory-footer").textContent = "";
+    return;
+  }
   const search = normalized(state.search);
   const items = state.inventory
     .filter((item) =>
@@ -670,8 +700,8 @@ function renderInventory() {
         return compareExpiry(a.expiryDate, b.expiryDate) || a.name.localeCompare(b.name);
       }
       if (state.sort === "calories") {
-        if (a.calories == null) return 1;
-        if (b.calories == null) return -1;
+        if (a.calories === null || a.calories === undefined) return 1;
+        if (b.calories === null || b.calories === undefined) return -1;
         return Number(a.calories) - Number(b.calories);
       }
       return state.sort === "name-desc"
@@ -684,7 +714,9 @@ function renderInventory() {
     location,
     items: items.filter((item) => storageLocation(item) === location.id),
   }));
-  $("#inventory-grid").innerHTML = groups
+  grid.innerHTML = state.inventory.length === 0 && !search
+    ? '<div class="inventory-state"><strong>Your inventory is empty.</strong><p>Add an ingredient to get started.</p></div>'
+    : groups
     .map(({ location, items: locationItems }) => {
       const rows = locationItems
         .map(
@@ -728,13 +760,63 @@ function renderInventory() {
     .join("");
   $("#inventory-footer").textContent =
     `Showing ${items.length} of ${state.inventory.length} ingredients`;
+  $("#inventory-storage-note").textContent = getDataMode() === "api"
+    ? "Inventory records are stored by the server. Food type, storage location, and expiry date are saved in this browser. JSON import is available in mock mode."
+    : "Changes save in this browser, and you can import or export your pantry as JSON.";
+}
+function syncInventoryControls() {
+  const locked = state.inventoryStatus !== "ready" || inventoryStore.state.pending;
+  $("#open-add").disabled = locked;
+  $("#ingredient-submit").disabled = locked;
+  $("#ingredient-submit").textContent = inventoryStore.state.pending
+    ? "Saving…"
+    : editingItemId
+      ? "Save changes"
+      : "Add ingredient";
+  document.querySelectorAll("[data-add-storage], [data-edit], [data-remove]").forEach((button) => {
+    button.disabled = locked;
+  });
+  document.querySelectorAll("#ingredient-form input, #ingredient-form select, #close-dialog, #cancel-dialog").forEach((control) => {
+    control.disabled = inventoryStore.state.pending;
+  });
+  $("#import-json").disabled = locked || getDataMode() === "api";
 }
 function renderRecipes() {
+  if (state.recipesStatus === "loading") {
+    $("#match-caption").textContent = "Loading recipes…";
+    $("#recipe-pref-notice").classList.add("hidden");
+    $("#recipe-grid").innerHTML = '<div class="recipe-state" role="status">Loading recipes…</div>';
+    $("#refresh-recipes").disabled = true;
+    return;
+  }
+  $("#refresh-recipes").disabled = false;
+  if (state.recipesStatus === "error") {
+    $("#match-caption").textContent = "Recipes unavailable";
+    $("#recipe-pref-notice").classList.add("hidden");
+    $("#recipe-grid").innerHTML = `<div class="recipe-state recipe-state--error" role="alert"><strong>Could not load recipes.</strong><p>${escapeHtml(state.recipesError)}</p><button type="button" class="button secondary" data-retry-recipes>Try again</button></div>`;
+    return;
+  }
+  const categorySelect = $("#recipe-category");
+  const selectedCategory = categorySelect.value;
+  const options = categoryOptions(state.recipes);
+  categorySelect.innerHTML = options
+    .map(({ value, label }) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`)
+    .join("");
+  categorySelect.value = options.some(({ value }) => value === selectedCategory)
+    ? selectedCategory
+    : "";
+  if (state.recipes.length === 0) {
+    $("#match-caption").textContent = "0 recipes available";
+    $("#recipe-pref-notice").classList.add("hidden");
+    $("#recipe-grid").innerHTML = '<div class="recipe-state"><strong>No recipes are available yet.</strong><p>Recipe ideas will appear here when recipes are available.</p></div>';
+    return;
+  }
   const query = normalized($("#recipe-search").value);
-  const matching = rankedRecipes().filter(({ recipe }) =>
-    normalized(
-      `${recipe.name} ${recipe.category} ${recipe.ingredients.join(" ")}`,
-    ).includes(query),
+  const matching = filterRecipes(
+    rankedRecipes(),
+    query,
+    categorySelect.value,
+    ({ recipe }) => recipe,
   );
   // Only recipes that fit every preference show by default. "Show them"
   // brings the rest back, tagged with what doesn't fit.
@@ -749,12 +831,12 @@ function renderRecipes() {
     recipes
       .map(
         ({ recipe, hits, missing, diet }) =>
-          `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80"}')"><span class="recipe-badge">${missing ? `${missing} to get` : "Ready to make"}</span></div><div class="recipe-body"><h3>${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description)}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipe.time} min · ${escapeHtml(recipe.category)}</span><span class="tag-score">${hits.length}/${recipe.ingredients.length} ingredients</span></div></div></article>`,
+          `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80"}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span></div><div class="recipe-body"><h3>${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`,
       )
       .join("") ||
     (outside.length
       ? '<div class="panel"><strong>None of these recipes fit your preferences yet.</strong><p class="lede">Use “Show them” above to see them anyway.</p></div>'
-      : '<div class="panel"><strong>No recipes match that search.</strong><p class="lede">Try another name or ingredient.</p></div>');
+      : '<div class="panel"><strong>No recipes match these filters.</strong><p class="lede">Try another category or search term.</p></div>');
 }
 // The strip above the recipe grid: what's filtered, and the show/hide option.
 function renderRecipeNotice(outside) {
@@ -879,6 +961,7 @@ function focusPageHeading() {
   scrollTo({ top: 0 });
 }
 function openAddDialog(storageId) {
+  if (state.inventoryStatus !== "ready" || inventoryStore.state.pending) return;
   editingItemId = null;
   $("#ingredient-form").reset();
   $('[name="calories"]').classList.remove("is-estimated");
@@ -903,7 +986,7 @@ function confirmRemove(button) {
   dialog.returnValue = "";
   dialog.addEventListener(
     "close",
-    () => {
+    async () => {
       if (dialog.returnValue !== "confirm") {
         button.focus();
         return;
@@ -912,12 +995,20 @@ function confirmRemove(button) {
       // instead of being lost when this row disappears.
       const buttons = [...document.querySelectorAll("[data-remove]")];
       const index = buttons.indexOf(button);
-      state.inventory = state.inventory.filter((entry) => entry.id !== id);
-      saveInventory();
-      render();
-      const remaining = document.querySelectorAll("[data-remove]");
-      (remaining[Math.min(index, remaining.length - 1)] || $("#inventory-search")).focus();
-      showToast("Ingredient removed from your pantry.");
+      const request = inventoryStore.remove(id);
+      syncInventoryControls();
+      try {
+        await request;
+        state.inventory = inventoryStore.state.items;
+        render();
+        const remaining = document.querySelectorAll("[data-remove]");
+        (remaining[Math.min(index, remaining.length - 1)] || $("#inventory-search")).focus();
+        showToast("Ingredient removed from your pantry.");
+      } catch (error) {
+        render();
+        showToast(`Could not remove ingredient: ${error.message}`);
+        button.focus();
+      }
     },
     { once: true },
   );
@@ -925,6 +1016,7 @@ function confirmRemove(button) {
 }
 
 function openEditDialog(id) {
+  if (inventoryStore.state.pending) return;
   const item = state.inventory.find((item) => item.id === id);
   if (!item) return;
 
@@ -947,6 +1039,8 @@ function openEditDialog(id) {
 }
 
 function openRecipe(id) {
+  // The loaded collection includes all fields used by this detail view, so a
+  // second request to /api/recipes/:id is unnecessary for the current UI.
   const recipe = state.recipes.find((item) => item.id === id);
   if (!recipe) return;
   const { hits, missing } = recipeMatch(recipe);
@@ -989,37 +1083,54 @@ function openRecipe(id) {
         ${ingredientList(ingredientsToGet, "ingredient-list--missing")}
       </section>`
     : "";
-  const servingCount = Number(recipe.servings || 2);
-  const calorieCount = Number(recipe.calories || 400);
+  const ingredientStatus = recipe.ingredients.length
+    ? `You have ${hits.length} of ${recipe.ingredients.length} ingredients${missing ? ` · ${missing} still to get` : " · ready to cook"}.`
+    : "No ingredient list is available for this recipe.";
+  const ingredientContent = recipe.ingredients.length === 0
+    ? '<p class="ingredient-empty">No ingredients are listed for this recipe.</p>'
+    : ingredientsOnHand.length
+      ? ingredientList(ingredientsOnHand, "ingredient-list--available")
+      : '<p class="ingredient-empty">None of these ingredients are in your inventory yet.</p>';
+  const stepsContent = recipe.steps.length
+    ? `<ol class="detail-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>`
+    : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
   $("#recipe-detail").innerHTML =
     `<button class="icon-button close-detail" aria-label="Close recipe">×</button>
       <div class="recipe-visual">
         <div class="detail-photo" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85"}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
-        <span class="recipe-time-badge">◷ &nbsp;${recipe.time} minutes</span>
-        <div class="recipe-photo-meta"><span>♧ &nbsp;${servingCount} servings</span><span>♨ &nbsp;${formatNumber(calorieCount)} kcal</span></div>
+        <span class="recipe-time-badge">◷ &nbsp;${recipeTimeLabel(recipe, "minutes")}</span>
+        <div class="recipe-photo-meta"><span>♧ &nbsp;${recipeMetricLabel(recipe.servings, "Servings", "servings")}</span><span>♨ &nbsp;${recipeMetricLabel(recipe.calories, "Calories", "kcal")}</span></div>
       </div>
       <div class="recipe-content">
         <header class="recipe-summary">
           <p class="eyebrow">${escapeHtml(recipe.category)}</p>
           <h2>${escapeHtml(recipe.name)}</h2>
-          <p>${escapeHtml(recipe.description)}</p>
-          <p class="match-caption">You have ${hits.length} of ${recipe.ingredients.length} ingredients${missing ? ` · ${missing} still to get` : " · ready to cook"}.</p>
+          <p>${escapeHtml(recipe.description || "No description available.")}</p>
+          <p class="match-caption">${ingredientStatus}</p>
           ${dietWarning}
         </header>
         <section class="recipe-section">
           <h3>Ingredients</h3>
-          ${ingredientsOnHand.length ? ingredientList(ingredientsOnHand, "ingredient-list--available") : '<p class="ingredient-empty">None of these ingredients are in your inventory yet.</p>'}
+          ${ingredientContent}
         </section>
         ${missingIngredientsSection}
         <section class="recipe-section recipe-section--steps">
           <h3>Steps</h3>
-          <ol class="detail-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>
+          ${stepsContent}
         </section>
       </div>`;
   $("#recipe-dialog").showModal();
 }
 
 document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-retry-recipes]")) {
+    void loadRecipes({ renderDuringLoad: true });
+    return;
+  }
+  if (event.target.closest("[data-retry-inventory]")) {
+    void loadData();
+    return;
+  }
   const nav = event.target.closest("[data-page]");
   if (nav) {
     event.preventDefault();
@@ -1195,6 +1306,7 @@ document.addEventListener(
 );
 
 $("#recipe-search").addEventListener("input", renderRecipes);
+$("#recipe-category").addEventListener("change", renderRecipes);
 $("#global-search").addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   const query = normalized(event.currentTarget.value);
@@ -1215,6 +1327,11 @@ $("#global-search").addEventListener("keydown", (event) => {
   }
 });
 $("#refresh-recipes").addEventListener("click", () => {
+  if (state.recipesStatus === "error") {
+    void loadRecipes({ renderDuringLoad: true });
+    return;
+  }
+  if (state.recipesStatus === "loading") return;
   renderRecipes();
   showToast("Ideas refreshed from your pantry.");
 });
@@ -1225,7 +1342,7 @@ $("#close-dialog").addEventListener("click", () =>
 $("#cancel-dialog").addEventListener("click", () =>
   $("#ingredient-dialog").close(),
 );
-$("#ingredient-form").addEventListener("submit", (event) => {
+$("#ingredient-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   const name = String(form.get("name")).trim();
@@ -1239,63 +1356,54 @@ $("#ingredient-form").addEventListener("submit", (event) => {
     return;
   }
 
-if(editingItemId) {
-  const item = state.inventory.find((item) => item.id === editingItemId);
-  item.name = name;
-  item.category = $("#food-category").value;
-  item.storage = form.get("storage");
-  item.quantity = Number(form.get("quantity"));
-  item.calories = optionalNumber(form.get("calories"));
-  item.servingSize = optionalNumber(form.get("servingSize"));
-  item.expiryDate = expiryDate;
-
-  editingItemId = null;
-  saveInventory();
-  $("#ingredient-dialog").close();
-  event.currentTarget.reset();
-  render();
-  showToast(`${name} updated.`);
-  return;
-}
-
-  const existing = state.inventory.find(
+  if (inventoryStore.state.pending || state.inventoryStatus !== "ready") return;
+  const idBeingEdited = editingItemId;
+  const matchingItem = !idBeingEdited && state.inventory.find(
     (item) => normalized(item.name) === normalized(name),
   );
-  if (existing) {
-    existing.quantity =
-      Number(existing.quantity) + Number(form.get("quantity"));
-    // Mixed batches: track the one that goes off first.
-    if (expiryDate && compareExpiry(expiryDate, existing.expiryDate) < 0)
-      existing.expiryDate = expiryDate;
-  } else
-    state.inventory.push({
-      id: `food-${Date.now()}`,
-      name,
-      category: $("#food-category").value,
-      storage: form.get("storage"),
-      quantity: Number(form.get("quantity")),
-      calories: optionalNumber(form.get("calories")),
-      servingSize: optionalNumber(form.get("servingSize")),
-      unit: "qty",
-      expiryDate,
-    });
-  saveInventory();
-  const addedId =
-    existing?.id || state.inventory[state.inventory.length - 1].id;
-  $("#ingredient-dialog").close();
-  event.currentTarget.reset();
-  $("#inventory-search").value = "";
-  state.search = "";
-  setPage("inventory");
-  const addedRow = [...document.querySelectorAll("[data-food-id]")].find(
-    (row) => row.dataset.foodId === addedId,
-  );
-  addedRow?.scrollIntoView({ block: "center", behavior: "smooth" });
-  addedRow?.classList.add("just-added");
-  if (addedRow) setTimeout(() => addedRow.classList.remove("just-added"), 2200);
-  showToast(
-    existing ? `${name} quantity updated.` : `${name} added to your pantry.`,
-  );
+  const values = {
+    name,
+    category: $("#food-category").value,
+    storage: form.get("storage"),
+    quantity: Number(form.get("quantity")),
+    calories: optionalNumber(form.get("calories")),
+    servingSize: optionalNumber(form.get("servingSize")),
+    unit: idBeingEdited
+      ? state.inventory.find((item) => item.id === idBeingEdited)?.unit ?? "qty"
+      : "qty",
+    expiryDate,
+  };
+  const request = idBeingEdited
+    ? inventoryStore.update(idBeingEdited, values)
+    : inventoryStore.add(values);
+  syncInventoryControls();
+  try {
+    await request;
+    state.inventory = inventoryStore.state.items;
+    editingItemId = null;
+    $("#ingredient-dialog").close();
+    event.currentTarget.reset();
+    render();
+    if (idBeingEdited) {
+      showToast(`${name} updated.`);
+      return;
+    }
+    $("#inventory-search").value = "";
+    state.search = "";
+    setPage("inventory");
+    const addedItem = matchingItem || state.inventory.find((item) => item.name === name);
+    const addedRow = [...document.querySelectorAll("[data-food-id]")].find(
+      (row) => row.dataset.foodId === String(addedItem?.id),
+    );
+    addedRow?.scrollIntoView({ block: "center", behavior: "smooth" });
+    addedRow?.classList.add("just-added");
+    if (addedRow) setTimeout(() => addedRow.classList.remove("just-added"), 2200);
+    showToast(matchingItem ? `${name} quantity updated.` : `${name} added to your pantry.`);
+  } catch (error) {
+    $("#form-error").textContent = error.message || "Could not save this ingredient.";
+  } finally {
+    syncInventoryControls();
+  }
 });
 $("#export-json").addEventListener("click", () => {
   const blob = new Blob([`${JSON.stringify(state.inventory, null, 2)}\n`], {
@@ -1325,7 +1433,7 @@ $("#import-json").addEventListener("change", async (event) => {
       throw new Error(
         "Expected a JSON array with name, quantity, calories and servingSize fields.",
       );
-    state.inventory = imported.map((item, index) => ({
+    const items = imported.map((item, index) => ({
       id: String(item.id || `import-${Date.now()}-${index}`),
       name: String(item.name).trim(),
       category: inventoryCategory(item),
@@ -1336,7 +1444,8 @@ $("#import-json").addEventListener("change", async (event) => {
       unit: String(item.unit || "qty"),
       expiryDate: isISODate(item.expiryDate) ? item.expiryDate : null,
     }));
-    saveInventory();
+    inventoryStore.replace(items);
+    state.inventory = inventoryStore.state.items;
     $("#inventory-search").value = "";
     state.search = "";
     setPage("inventory");

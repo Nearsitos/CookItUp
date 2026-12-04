@@ -806,6 +806,25 @@ h1 em {
   font-size: 10px;
 }
 
+.inventory-state {
+  grid-column: 1 / -1;
+  padding: 32px 18px;
+  color: var(--muted-2);
+  text-align: center;
+}
+
+.inventory-state p {
+  margin: 8px 0 14px;
+}
+
+.inventory-state--error {
+  color: var(--danger);
+}
+
+.inventory-state--error p {
+  color: var(--muted-2);
+}
+
 .inventory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1120,6 +1139,25 @@ h1 em {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 14px;
+}
+
+.recipe-state {
+  grid-column: 1 / -1;
+  padding: 38px 18px;
+  color: var(--muted-2);
+  text-align: center;
+}
+
+.recipe-state p {
+  margin: 8px 0 14px;
+}
+
+.recipe-state--error {
+  color: var(--danger);
+}
+
+.recipe-state--error p {
+  color: var(--muted-2);
 }
 
 .recipe-card {

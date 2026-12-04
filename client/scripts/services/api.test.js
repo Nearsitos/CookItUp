@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.js";
 import { apiConfig, getApiBaseUrl, getDataMode, setDataMode } from "../config.js";
+import { addItem, deleteItem, getInventory, updateItem } from "./inventoryService.js";
+import { getrecipe, getRecipeById } from "./recipesService.js";
 
 const originalConfig = globalThis.COOKITUP_CONFIG;
 
@@ -27,6 +29,14 @@ describe("frontend API foundation", () => {
     expect(getApiBaseUrl()).toBe("https://api.example.test");
   });
 
+  it("uses the localStorage API URL and rejects invalid URL values", () => {
+    const values = new Map([[apiConfig.API_BASE_URL_KEY, "http://localhost:4567/"]]);
+    vi.stubGlobal("localStorage", { getItem: (key) => values.get(key) ?? null });
+    expect(getApiBaseUrl()).toBe("http://localhost:4567");
+    values.set(apiConfig.API_BASE_URL_KEY, "javascript:alert(1)");
+    expect(getApiBaseUrl()).toBe("http://localhost:3000");
+  });
+
   it("defaults to mock mode and allows explicit API mode selection", () => {
     const values = new Map();
     vi.stubGlobal("localStorage", {
@@ -38,6 +48,29 @@ describe("frontend API foundation", () => {
     expect(values.get(apiConfig.MODE_KEY)).toBe("api");
     expect(getDataMode()).toBe("api");
     expect(() => setDataMode("other")).toThrow(TypeError);
+  });
+
+  it("uses safe defaults when localStorage is unavailable", () => {
+    vi.stubGlobal("localStorage", undefined);
+    expect(getDataMode()).toBe("mock");
+    expect(getApiBaseUrl()).toBe("http://localhost:3000");
+    expect(() => setDataMode("api")).toThrow("Could not save data mode in browser storage");
+  });
+
+  it("reads mock inventory and recipes from populated document-relative data paths", async () => {
+    const inventory = [{ id: "food-1", name: "Avocado" }];
+    const recipes = [{ id: "omelet", name: "Omelet" }];
+    const fetchMock = vi.fn((url) => Promise.resolve(response({ body: url.endsWith("inventory.json") ? inventory : recipes })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await getInventory()).toEqual(inventory);
+    expect(await getrecipe()).toEqual(recipes);
+    expect(await getRecipeById("omelet")).toEqual(recipes[0]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "./data/inventory.json",
+      "./data/recipes.json",
+      "./data/recipes.json",
+    ]);
   });
 
   it("sends JSON and returns a successful JSON response", async () => {
@@ -84,8 +117,31 @@ describe("frontend API foundation", () => {
     globalThis.COOKITUP_CONFIG = { dataMode: "api" };
     const fetchMock = vi.fn().mockResolvedValue(response({ body: [] }));
     vi.stubGlobal("fetch", fetchMock);
-    const { getrecipe } = await import("./recipesService.js");
     await getrecipe();
     expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:3000/api/recipes");
+  });
+
+  it("uses the plural recipe detail path and encodes its ID", async () => {
+    globalThis.COOKITUP_CONFIG = { dataMode: "api" };
+    const fetchMock = vi.fn().mockResolvedValue(response({ body: { id: "recipe one" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await getRecipeById("recipe one");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:3000/api/recipes/recipe%20one");
+  });
+
+  it("uses the inventory HTTP methods and route paths in API mode", async () => {
+    globalThis.COOKITUP_CONFIG = { dataMode: "api" };
+    const fetchMock = vi.fn().mockResolvedValue(response({ body: { id: "item-1" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await getInventory();
+    await addItem({ name: "Avocado" });
+    await updateItem("item 1", { quantity: 2 });
+    await deleteItem("item 1");
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ["http://localhost:3000/api/inventory", "GET"],
+      ["http://localhost:3000/api/inventory", "POST"],
+      ["http://localhost:3000/api/inventory/item%201", "PATCH"],
+      ["http://localhost:3000/api/inventory/item%201", "DELETE"],
+    ]);
   });
 });

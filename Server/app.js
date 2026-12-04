@@ -1,38 +1,3 @@
-<<<<<<< Updated upstream
-import 'dotenv/config';
-import express from 'express';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import pool from './db/pool.js';
-import inventoryRouter from './routes/inventory.js';
-
-const app = express();
-const port = Number(process.env.PORT || 3000);
-const clientDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../client');
-
-app.use(express.json({ limit: '1mb' }));
-
-app.get('/api/health', async (_req, res) => {
-  try {
-    await pool.query('SELECT 1');
-    res.json({ status: 'ok', database: 'connected' });
-  } catch {
-    res.status(503).json({ status: 'unavailable', database: 'disconnected' });
-  }
-});
-
-app.use('/api/inventory', inventoryRouter);
-app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
-app.use('/api', (error, _req, res, _next) => {
-  const status = error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
-  res.status(status).json({ error: status === 500 ? 'Internal server error' : error.message });
-});
-app.use(express.static(clientDir));
-
-app.listen(port, '0.0.0.0', () => {
-  console.log(`CookItUp server listening on port ${port}`);
-});
-=======
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -42,11 +7,33 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { createInventoryRouter } from './routes/inventoryRoutes.js';
 import { createRecipeRouter } from './routes/recipeRoutes.js';
 
+const DEFAULT_CORS_ORIGINS = ['http://localhost:8000', 'http://127.0.0.1:8000'];
+
+export function getServerConfig(env = process.env) {
+  return {
+    host: env.HOST || '127.0.0.1',
+    port: Number(env.PORT || 3000),
+  };
+}
+
+export function getCorsOrigins(env = process.env) {
+  if (env.CORS_ORIGINS === undefined) return DEFAULT_CORS_ORIGINS;
+  return env.CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean);
+}
+
 export function createApp({ database = pool } = {}) {
   const app = express();
+  const allowedOrigins = getCorsOrigins();
 
   app.use(helmet());
-  app.use(cors());
+  app.use((req, _res, next) => {
+    const origin = req.get('Origin');
+    if (origin && !allowedOrigins.includes(origin)) {
+      return next({ status: 403, code: 'ORIGIN_NOT_ALLOWED', message: 'Origin is not allowed' });
+    }
+    return next();
+  });
+  app.use(cors({ origin: allowedOrigins }));
   app.use(express.json());
 
   app.get('/api/health', async (req, res) => {
@@ -99,8 +86,9 @@ export function createApp({ database = pool } = {}) {
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const app = createApp();
-  const server = app.listen(process.env.PORT || 3000, () => {
-    console.log(`CookItUp API running at http://localhost:${process.env.PORT || 3000}`);
+  const { host, port } = getServerConfig();
+  const server = app.listen(port, host, () => {
+    console.log(`CookItUp API running at http://${host}:${port}`);
   });
 
   process.on('SIGINT', async () => {
@@ -108,4 +96,3 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     server.close(() => process.exit(0));
   });
 }
->>>>>>> Stashed changes

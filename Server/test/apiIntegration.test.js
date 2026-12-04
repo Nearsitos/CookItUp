@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../app.js';
+import { createApp, getCorsOrigins, getServerConfig } from '../app.js';
 import { createFakeApiDatabase } from './fakes/fakeApiDatabase.js';
 
 const ownedInventory = {
@@ -46,10 +46,72 @@ async function request(path, { method = 'GET', body, headers = {} } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : undefined };
+  return {
+    status: response.status,
+    body: text ? JSON.parse(text) : undefined,
+    headers: response.headers,
+  };
 }
 
+describe('server configuration', () => {
+  it('defaults to loopback host and port 3000', () => {
+    expect(getServerConfig({})).toEqual({ host: '127.0.0.1', port: 3000 });
+  });
+
+  it('uses explicitly configured host and port', () => {
+    expect(getServerConfig({ HOST: '100.113.155.0', PORT: '8001' }))
+      .toEqual({ host: '100.113.155.0', port: 8001 });
+  });
+
+  it('defaults CORS to local development frontend origins', () => {
+    expect(getCorsOrigins({})).toEqual([
+      'http://localhost:8000',
+      'http://127.0.0.1:8000',
+    ]);
+  });
+});
+
 describe('Express API integration', () => {
+  it.each([
+    'http://localhost:8000',
+    'http://127.0.0.1:8000',
+  ])('allows the local frontend origin %s', async (origin) => {
+    await startApp();
+    const response = await request('/api/recipes', { headers: { Origin: origin } });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+  });
+
+  it('allows a Tailscale frontend origin listed in CORS_ORIGINS', async () => {
+    vi.stubEnv('CORS_ORIGINS', 'http://100.113.155.0:8000, https://team.example.test');
+    await startApp();
+    const response = await request('/api/recipes', {
+      headers: { Origin: 'http://100.113.155.0:8000' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe('http://100.113.155.0:8000');
+  });
+
+  it('rejects a browser origin that is not in CORS_ORIGINS', async () => {
+    await startApp();
+    const response = await request('/api/recipes', {
+      headers: { Origin: 'https://unapproved.example.test' },
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('ORIGIN_NOT_ALLOWED');
+  });
+
+  it('allows requests without an Origin header', async () => {
+    await startApp();
+    const response = await request('/api/recipes');
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
   it('runs inventory GET, POST, PATCH, and DELETE through the app and development identity', async () => {
     const db = await startApp({ inventory: [ownedInventory, foreignInventory] });
     const list = await request('/api/inventory?user_id=8', { headers: { 'x-user-id': '8' } });

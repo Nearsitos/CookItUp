@@ -1,48 +1,3 @@
-<<<<<<< Updated upstream
-# API contract
-
-The inventory API is implemented by the Express server. All routes are
-same-origin under `/api`; the API currently uses the single prototype account
-configured by `DEFAULT_USER_ID` and has no user authentication.
-
-## Inventory item shape
-
-```json
-{
-  "id": "101",
-  "name": "Avocado",
-  "category": "Produce",
-  "storage": "fridge",
-  "quantity": 2,
-  "unit": "piece",
-  "calories": 160,
-  "servingSize": 100,
-  "expiryDate": "2026-11-20"
-}
-```
-
-`id` identifies an inventory batch. `storage` is `fridge`, `freezer`, `pantry`,
-or `other`. `expiryDate` and `calories` may be `null`. Quantity must be
-non-negative; serving size must be positive.
-
-## Routes
-
-| Method | Route | Behavior |
-| --- | --- | --- |
-| `GET` | `/api/inventory` | Return active inventory batches for the prototype user. |
-| `POST` | `/api/inventory` | Create a food item and a batch; returns `201` and the created item. |
-| `PUT` | `/api/inventory/:id` | Update provided fields; omitted fields keep their current values. |
-| `DELETE` | `/api/inventory/:id` | Soft-delete the batch; returns `204`. |
-| `GET` | `/api/health` | Return API and database status. |
-
-Invalid bodies return `400` with a `details` array. Missing or already deleted
-items return `404`. Calories are stored in the schema's `nutrition_value` table
-using the seeded `Calories` nutrient. Batch deletion sets a deletion timestamp
-so existing consumption records remain intact.
-
-The frontend currently reads inventory from local starter data and browser
-storage. Connecting that UI to these routes is a separate step.
-=======
 # CookItUp API contract
 
 This document distinguishes routes implemented by the Express server from planned routes. API errors use this JSON envelope unless a route documents an operational health response:
@@ -137,6 +92,8 @@ Statuses: `204`, `400` for an invalid ID, `401` without a resolved user, `404` w
 
 Recipe reads are shared and read-only. Both endpoints return the frontend fields `id`, `name`, `image`, `time`, `category`, `description`, `ingredients`, and `steps`. `time` maps from `time_minutes`; `steps` is always a string array. `ingredients` is an ordered array of ingredient-name strings. The current schema does not store recipe ingredient quantities or units, so those are not returned.
 
+Recipe servings and calorie totals are not part of the current API response. The frontend shows those values as unlisted when unavailable instead of inferring them.
+
 ### `GET /api/recipes`
 
 Returns `200` and an array of recipes. Empty recipe collections return `[]`.
@@ -169,9 +126,9 @@ Statuses: `200`, `400` for an empty or overlong ID, `404 NOT_FOUND` when the rec
 - `client/data/inventory.json` and `client/data/recipes.json` use the same public field names as the API. Inventory database numeric decimals are mapped to JSON numbers, and recipe `time_minutes` maps to `time`.
 - Inventory API GET returns a bare array. Inventory POST requires the fields supplied by the current add form. The current inventory service has GET and POST only; frontend update/delete behavior is not wired to these routes.
 - The frontend services are under `client/scripts/services/` and use the shared `api.js` client. Mock mode is the default; browser configuration is described in `client/docs/frontend-api.md`.
-- `recipesService.js` uses the implemented plural routes `/api/recipes` and `/api/recipes/:id` in API mode. Its existing `getrecipe()` export remains available; `getRecipeById()` is also available.
-- Recipe mock mode loads the checked-in `client/mock-data/recipes.json` file. Recipe creation remains unsupported by the API; `addItem()` is retained for mock compatibility and reports an explicit error in API mode.
-- Inventory service exports `getInventory()`, `addItem()`, `updateItem()`, and `deleteItem()`; API calls use the implemented inventory routes. The current app screen is not wired to these service methods yet.
+- The recipe UI loads the collection through `recipesService.js` and uses `/api/recipes` in API mode. The collection response contains the ingredients and steps used by the existing detail dialog, so it does not need an additional per-recipe request. `getRecipeById()` remains available for callers that need `/api/recipes/:id`.
+- Recipe mock mode loads the populated `client/data/recipes.json` file. The zero-byte files under `client/mock-data/` are unused placeholders. Recipe creation remains unsupported by the API; `addItem()` is retained for mock compatibility and reports an explicit error in API mode.
+- The inventory screen uses `getInventory()`, `addItem()`, `updateItem()`, and `deleteItem()` from `client/scripts/services/inventoryService.js`. API calls use the implemented inventory routes. The UI-only `category`, `storage`, and `expiryDate` fields are retained in browser metadata because the server contract does not include them.
 
 ## Existing operational endpoint
 
@@ -188,4 +145,3 @@ The following ideas are not working API endpoints and must not be treated as ava
 - Dietary preference GET/PUT routes.
 - Recipe creation, update, or deletion.
 - Inventory-to-recipe matching.
->>>>>>> Stashed changes

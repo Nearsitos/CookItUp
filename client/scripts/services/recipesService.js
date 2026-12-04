@@ -1,7 +1,8 @@
 import { getDataMode } from "../config.js";
 import { api } from "./api.js";
 
-const MOCK_URL = "./mock-data/recipes.json";
+// Fetch paths resolve from client/index.html, not from this module's directory.
+const MOCK_URL = "./data/recipes.json";
 
 async function getMockRecipes() {
   const response = await fetch(MOCK_URL);
