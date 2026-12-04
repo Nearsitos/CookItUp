@@ -230,7 +230,7 @@ export function LiquidSidebar(root, items, opts = {}) {
 /* ---------- wire it into CookItUp ---------- */
 const ITEMS = [
   { label: 'Dashboard', page: 'dashboard', icon: 'dashboard' },
-  { label: 'Profile',   disabled: true,     icon: 'profile' },
+  { label: 'Profile',   page: 'profile', icon: 'profile' },
   { label: 'Household', disabled: true,     icon: 'household' },
   { label: 'Inventory', page: 'inventory', icon: 'inventory', badge: '#nav-count' },
   { label: 'Recipes',   page: 'recipes',   icon: 'recipes' },

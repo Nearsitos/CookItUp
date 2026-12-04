@@ -86,9 +86,12 @@ const state = {
   heroSlide: 1,
   prefs: emptyPreferences(),
   showHiddenRecipes: false,
+  profile: { name: "Christopher Rubio", role: "Household Manager" },
 };
 const storageKey = "cookitup-mvp-inventory";
 const preferencesKey = "cookitup-preferences";
+const profileKey = "cookitup-profile";
+const accountsKey = "cookitup-accounts";
 const inventoryCategories = [
   "Meats & Protein",
   "Greens",
@@ -272,6 +275,9 @@ let editingItemId = null;
 async function loadData() {
   let starterLoaded = false;
   state.prefs = loadPreferences();
+  state.accounts = loadAccounts();
+  state.activeAccountId = state.accounts[0].id;
+  state.profile = { name: state.accounts[0].name, role: state.accounts[0].role };
   try {
     const [inventoryResponse, recipesResponse] = await Promise.all([
       fetch("./data/inventory.json"),
@@ -308,6 +314,51 @@ function loadSavedInventory() {
     return null;
   }
 }
+
+function loadSavedProfile() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(profileKey));
+    return saved && typeof saved.name === "string" && typeof saved.role === "string"
+      ? saved
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadAccounts() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(accountsKey));
+    if (
+      Array.isArray(saved) &&
+      saved.length &&
+      saved.every(
+        (a) => a.id && typeof a.name === "string" && typeof a.role === "string",
+      )
+    ) {
+      return saved;
+    }
+  } catch {
+    /* fall through to the default below */
+  }
+  const seed = loadSavedProfile() || state.profile;
+  return [{ id: "me", name: seed.name, role: seed.role }];
+}
+function saveAccounts() {
+  try {
+    localStorage.setItem(accountsKey, JSON.stringify(state.accounts));
+  } catch {
+    /* The current session still works without browser storage. */
+  }
+}
+function switchAccount(id) {
+  const account = state.accounts.find((a) => a.id === id);
+  if (!account) return;
+  state.activeAccountId = id;
+  state.profile = { name: account.name, role: account.role };
+  render();
+}
+
 function saveInventory() {
   try {
     localStorage.setItem(storageKey, JSON.stringify(state.inventory));
@@ -437,6 +488,7 @@ function dietFlagsHtml(diet) {
 
 function render() {
   renderDashboard();
+  renderProfile();
   renderInventory();
   renderRecipes();
   renderPreferences();
@@ -453,6 +505,34 @@ function renderDashboard() {
   prefsBadge.classList.toggle("hidden", count === 0);
   renderHeroCarousel();
 }
+
+function renderProfile() {
+  const initials = (name) =>
+    name
+      .trim()
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?";
+
+  $("#profile-name").value = state.profile.name;
+  $("#profile-role").value = state.profile.role;
+
+  $("#sidebar-profile-name").textContent = state.profile.name;
+  $("#sidebar-profile-role").textContent = state.profile.role;
+  $("#sidebar-avatar").textContent = initials(state.profile.name);
+
+  $("#topbar-avatar").textContent = initials(state.profile.name);
+  $("#topbar-avatar").setAttribute("aria-label", `${state.profile.name} profile`);
+  $("#account-list").innerHTML = state.accounts
+  .map(
+    (a) =>
+      `<li style="display:flex;align-items:center;justify-content:space-between;"><span>${a.name}${a.id === state.activeAccountId ? " (you)" : ""}</span>${a.id === state.activeAccountId ? "" : `<button type="button" class="button secondary" data-switch-account="${a.id}">Switch</button>`}</li>`,
+  )
+  .join("");
+}
+
 function renderHeroCarousel() {
   // Never suggest a recipe with the user's allergens; prefer ones that also
   // fit their diet.
@@ -927,6 +1007,40 @@ function confirmRemove(button) {
   dialog.showModal();
 }
 
+$("#profile-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const name = String(form.get("name")).trim();
+  const role = String(form.get("role")).trim();
+  if (!name || !role) {
+    $("#profile-form-error").textContent = "Enter both a name and a role.";
+    return;
+  }
+  $("#profile-form-error").textContent = "";
+  state.profile = { name, role };
+  const account = state.accounts.find((a) => a.id === state.activeAccountId);
+  if (account) {
+    account.name = name;
+    account.role = role;
+  }
+  saveAccounts();
+  render();
+  showToast("Profile updated.");
+});
+
+$("#add-account-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const name = String(form.get("name")).trim();
+  if (!name) return;
+  const account = { id: `account-${Date.now()}`, name, role: "Household Member" };
+  state.accounts.push(account);
+  saveAccounts();
+  switchAccount(account.id);
+  event.currentTarget.reset();
+  showToast(`${name} added to your household.`);
+});
+
 function openEditDialog(id) {
   const item = state.inventory.find((item) => item.id === id);
   if (!item) return;
@@ -1089,6 +1203,8 @@ document.addEventListener("click", (event) => {
   if (edit) {
     openEditDialog(edit.dataset.edit);
   }
+  const switchBtn = event.target.closest("[data-switch-account]");
+  if (switchBtn) switchAccount(switchBtn.dataset.switchAccount);
   const remove = event.target.closest("[data-remove]");
   if (remove) confirmRemove(remove);
   if (event.target.closest(".close-detail")) $("#recipe-dialog").close();
@@ -1097,6 +1213,7 @@ document.addEventListener("click", (event) => {
     renderRecipes();
     // The notice is re-drawn, so put focus back on the (relabelled) button.
     $('[data-action="toggle-hidden-recipes"]')?.focus();
+    
   }
 });
 $("#featured-track").addEventListener("scroll", updateHeroDots, {

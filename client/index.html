@@ -43,12 +43,11 @@
             <span class="theme-sun" aria-hidden="true">☼</span>
           </button>
           <div class="profile">
-            <div class="avatar">CR</div>
+            <div class="avatar" id="sidebar-avatar" data-page="profile">CR</div>
             <div>
-              <strong>Christopher Rubio</strong><small>Household Manager</small>
+              <strong id="sidebar-profile-name">Christopher Rubio</strong><small id="sidebar-profile-role">Household Manager</small>
             </div>
           </div>
-        </div>
       </aside>
 
       <main class="main-content" id="main-content">
@@ -70,11 +69,7 @@
             />
           </div>
           <div class="top-actions">
-            <button class="icon-button notification" aria-label="Notifications">
-              ♧</button
-            ><button class="avatar mini" aria-label="Christopher Rubio profile">
-              CR
-            </button>
+            <button class="avatar mini" id="topbar-avatar" data-page="profile" aria-label="Christopher Rubio profile">
           </div>
         </header>
         <section class="page" id="dashboard-page">
@@ -315,6 +310,38 @@
               </div>
               <span class="coming-soon">FUTURE FEATURE</span>
             </article>
+          </div>
+        </section>
+        <section class="page hidden" id="profile-page">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">YOUR ACCOUNT</p>
+              <h1>Profile</h1>
+              <p class="lede">How your name and role show up around CookItUp.</p>
+            </div>
+          </div>
+          <form class="panel setting-item" id="profile-form" style="flex-direction: column; align-items: stretch; gap: 16px;">
+            <label class="field full-field"
+              >Name<input name="name" id="profile-name" required
+            /></label>
+            <label class="field full-field"
+              >Role<select name="role" id="profile-role" required>
+                <option value="Household Manager">Household Manager</option>
+                <option value="Household Member">Household Member</option>
+                <option value="Guest">Guest</option>
+              </select
+            ></label>
+            <div class="form-error" id="profile-form-error" role="alert"></div>
+            <button type="submit" class="button primary">Save profile</button>
+          </form>
+          <div class="panel setting-item" style="flex-direction: column; align-items: stretch; gap: 12px; margin-top: 16px;">
+            <strong>Household members</strong>
+            <p>Switch who's using CookItUp on this device. (No password yet — the real backend accounts are being built separately.)</p>
+            <ul id="account-list" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;"></ul>
+            <form id="add-account-form" style="display: flex; gap: 8px;">
+              <input name="name" placeholder="New member's name" required style="flex: 1;" />
+              <button type="submit" class="button secondary">Add member</button>
+            </form>
           </div>
         </section>
         <section class="page hidden" id="preferences-page">
