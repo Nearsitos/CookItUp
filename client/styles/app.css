@@ -799,6 +799,18 @@ h1 em {
   color: var(--danger);
 }
 
+.add-shopping-item {
+  border: 0;
+  background: transparent;
+  color: var(--muted-4);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.add-shopping-item:hover {
+  color: var(--green-text);
+}
+
 .table-footer {
   border-top: 1px solid var(--line);
   padding: 12px 18px;
@@ -953,10 +965,9 @@ h1 em {
 
 .storage-row-content {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(60px, 1fr) minmax(0, 92px) minmax(0, 56px) minmax(0, 44px);
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   padding: 9px 8px;
   background: var(--paper);
   transition: background 0.12s ease;
@@ -971,6 +982,7 @@ h1 em {
   align-items: center;
   gap: 9px;
   min-width: 0;
+  flex: 1 1 auto;
   border: 0;
   background: none;
   padding: 0;
@@ -994,13 +1006,22 @@ h1 em {
   white-space: nowrap;
 }
 
+/* Sits between the name and the qty/action group, taking only the room its
+   own badge needs — so it never steals space the quantity needs. */
 .storage-row-expiry {
   display: flex;
   justify-content: center;
+  flex: 0 0 auto;
+}
+
+.storage-row-end {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
 }
 
 .storage-row-qty {
-  text-align: center;
   white-space: nowrap;
   font-size: 13px;
   color: var(--text-2);
@@ -1015,8 +1036,8 @@ h1 em {
 .storage-row-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 2px;
+  flex: 0 0 auto;
 }
 
 .storage-card-empty {
@@ -1046,7 +1067,6 @@ h1 em {
    since a mouse never fires the touch events the swipe relies on. */
 @media (max-width: 760px) {
   .storage-row-content {
-    grid-template-columns: minmax(60px, 1fr) minmax(0, 92px) minmax(0, 64px);
     touch-action: pan-y;
   }
 
@@ -1193,6 +1213,34 @@ h1 em {
   border-radius: 20px;
   color: var(--sage-muted);
   font-size: 9px;
+}
+
+.recipe-favorite {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--paper-glass);
+  color: var(--muted-2);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+
+.recipe-favorite:hover {
+  transform: scale(1.12);
+}
+
+.recipe-favorite.is-favorite {
+  color: #e0457a;
 }
 
 .recipe-body {
@@ -1855,9 +1903,12 @@ body {
   height: 160px;
   display: grid;
   grid-template-columns: 30% 1fr;
-  border: 1px solid var(--line);
+  border: 1px solid var(--glass-border);
   border-radius: 12px;
-  background: var(--paper);
+  background: var(--glass-bg);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: var(--glass-shadow);
   overflow: hidden;
 }
 .featured-photo {
@@ -1931,84 +1982,281 @@ body {
 .carousel-dots .selected {
   background: var(--green);
 }
+/* ---------------------------------------------------------------------
+   Dashboard cards: frosted glass, bento-style sizing. One grid ("bento")
+   for the real, working shortcuts - sized by how much they matter or get
+   used, not stamped out in one uniform size - then a plainer grid for the
+   "not built yet" tier below.
+   --------------------------------------------------------------------- */
 .dashboard-title {
-  margin: 12px 0 9px;
+  margin: 20px 0 12px;
 }
 .dashboard-title h2 {
   font:
-    700 15px "DM Sans",
+    700 21px "DM Sans",
     sans-serif;
   margin: 0;
   letter-spacing: -0.3px;
   color: var(--ink);
 }
+/* Groups the three "not built yet" cards below, the same idea as the
+   "Coming soon" tags already used on the Settings page. */
+.dashboard-section-label {
+  margin: 22px 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
 .dashboard-cards {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 11px 12px;
+  gap: 14px 16px;
+}
+/* The bento grid's own 16px gap is between its own cards; without this the
+   "Allergies & Preferences" card butts right up against the row below it. */
+.dashboard-bento + .dashboard-cards {
+  margin-top: 24px;
+}
+/* The live shortcuts: Add/Remove Ingredients (what you reach for most) is
+   the biggest tile; Expiring Soon is next because it's urgent; the rest
+   share the remaining space evenly. */
+.dashboard-bento {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(132px, auto);
+  gap: 16px;
+}
+.dashboard-bento .dashboard-card {
+  grid-column: span 1;
+}
+.dashboard-bento .primary-card {
+  grid-column: span 2;
+  grid-row: span 2;
+}
+.dashboard-bento .urgent-card {
+  grid-column: span 2;
+}
+.dashboard-bento .span-full {
+  grid-column: span 4;
 }
 .dashboard-card {
   grid-column: span 2;
-  min-height: 91px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 13px 14px 11px;
+  min-height: 125px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  padding: 17px 18px 14px;
   position: relative;
+  overflow: hidden;
   cursor: pointer;
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-highlight);
   transition:
     border-color 0.15s,
-    transform 0.15s;
+    transform 0.15s,
+    box-shadow 0.15s;
 }
 .dashboard-card:hover {
   border-color: var(--accent-border);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
-.dashboard-card.wide-card {
-  grid-column: span 3;
-  min-height: 92px;
+/* The one primary action on the page: the biggest tile, tinted and glowing
+   (a blurred colour blob behind the content, same trick as the sidebar's
+   glass bubbles) so it reads first - everything else is sized off it. */
+.dashboard-card.primary-card {
+  background: linear-gradient(
+    135deg,
+    var(--accent-soft) 0%,
+    var(--glass-bg-soft) 70%
+  );
+  border-color: var(--accent-border);
+  justify-content: flex-end;
 }
-.dashboard-card.highlighted {
-  border: 1px solid var(--green);
+.dashboard-card.primary-card::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -100px;
+  right: -100px;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--green) 0%, transparent 70%);
+  opacity: 0.3;
+}
+.dashboard-card.primary-card .card-icon {
+  width: 46px;
+  height: 46px;
+  font-size: 22px;
+  background: var(--glass-highlight);
+  color: var(--on-accent);
+}
+.dashboard-card.primary-card h3 {
+  font-size: 19px;
+}
+.dashboard-card.primary-card p {
+  font-size: 12.5px;
+  max-width: 85%;
+}
+/* Expiring Soon reuses the same red/amber/green used on inventory expiry
+   badges, so "how urgent is this" reads the same everywhere. */
+.dashboard-card.urgent-card.is-expired {
+  border-color: var(--danger);
+}
+.dashboard-card.urgent-card.is-expired .card-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.dashboard-card.urgent-card.is-soon {
+  border-color: var(--yellow-text);
+}
+.dashboard-card.urgent-card.is-soon .card-icon {
+  background: var(--yellow);
+  color: var(--yellow-text);
+}
+/* Features that don't exist yet: muted and inert instead of showing fake
+   numbers, so the dashboard never implies something it can't do. */
+.dashboard-card.coming-soon-card {
+  cursor: default;
+  opacity: 0.65;
+  box-shadow: none;
+}
+.dashboard-card.coming-soon-card:hover {
+  border-color: var(--glass-border);
+  transform: none;
+}
+.dashboard-card .coming-soon {
+  position: absolute;
+  right: 15px;
+  top: 18px;
 }
 .card-icon {
-  height: 25px;
-  width: 25px;
-  border-radius: 8px;
+  height: 33px;
+  width: 33px;
+  border-radius: 10px;
   background: var(--surface);
   color: var(--muted);
   display: grid;
   place-items: center;
-  font-size: 14px;
-  margin-bottom: 8px;
-}
-.highlighted .card-icon {
-  background: var(--accent-soft);
-  color: var(--green-text);
+  font-size: 18px;
+  margin-bottom: 11px;
 }
 .card-badge {
   position: absolute;
-  right: 12px;
-  top: 16px;
+  right: 15px;
+  top: 18px;
   background: var(--accent-soft);
   color: var(--green-text);
   border-radius: 4px;
-  padding: 3px 5px;
-  font-size: 7px;
+  padding: 4px 7px;
+  font-size: 9px;
   font-weight: 600;
 }
 .dashboard-card h3 {
-  font-size: 10px;
-  margin: 0 0 4px;
+  font-size: 14px;
+  margin: 0 0 6px;
   color: var(--ink);
   letter-spacing: -0.1px;
 }
 .dashboard-card p {
-  font-size: 8px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.45;
   color: var(--muted-2);
   margin: 0;
   max-width: 340px;
+}
+@media (max-width: 1050px) and (min-width: 761px) {
+  .dashboard-card {
+    padding: 14px;
+    min-height: 120px;
+  }
+  .dashboard-card p {
+    font-size: 10px;
+  }
+}
+@media (max-width: 760px) {
+  .dashboard-title h2 {
+    font-size: 19px;
+  }
+  .dashboard-cards,
+  .dashboard-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .dashboard-card {
+    grid-column: span 2;
+    grid-row: auto;
+    min-height: auto;
+    padding: 13px;
+  }
+  .dashboard-bento .dashboard-card {
+    grid-column: span 1;
+    grid-row: auto;
+  }
+  .dashboard-bento .primary-card,
+  .dashboard-bento .urgent-card,
+  .dashboard-bento .span-full {
+    grid-column: span 2;
+    grid-row: auto;
+  }
+  .dashboard-card.primary-card::before {
+    width: 180px;
+    height: 180px;
+    top: -70px;
+    right: -70px;
+  }
+  .dashboard-card.primary-card .card-icon {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+  }
+  .dashboard-card.primary-card h3 {
+    font-size: 13px;
+  }
+  .dashboard-card.primary-card p {
+    font-size: 10px;
+    max-width: 100%;
+  }
+  .dashboard-card h3 {
+    font-size: 13px;
+  }
+  .dashboard-card p {
+    font-size: 10px;
+  }
+  .card-icon {
+    width: 30px;
+    height: 30px;
+  }
+  .card-badge,
+  .dashboard-card .coming-soon {
+    font-size: 8px;
+  }
+}
+@media (max-width: 470px) {
+  .dashboard-cards,
+  .dashboard-bento {
+    gap: 8px;
+  }
+  .dashboard-card {
+    padding: 11px;
+  }
+  .dashboard-card p {
+    font-size: 9px;
+  }
+  .card-badge,
+  .dashboard-card .coming-soon {
+    right: 8px;
+    top: 13px;
+  }
 }
 .page-heading h1 {
   font-size: 27px;
@@ -2093,16 +2341,6 @@ body {
   .featured-meta {
     gap: 8px;
   }
-  .dashboard-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .dashboard-card,
-  .dashboard-card.wide-card {
-    grid-column: span 1;
-  }
-  .dashboard-card.wide-card {
-    grid-column: span 2;
-  }
   .recipe-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -2119,16 +2357,6 @@ body {
   }
   .featured-photo {
     height: 135px;
-  }
-  .dashboard-cards {
-    gap: 8px;
-  }
-  .dashboard-card {
-    padding: 10px;
-    min-height: 98px;
-  }
-  .dashboard-card p {
-    font-size: 7px;
   }
   .recipe-grid {
     grid-template-columns: 1fr;
@@ -2311,44 +2539,6 @@ body {
   width: 5px;
   height: 5px;
 }
-.dashboard-title {
-  margin: 17px 0 12px;
-}
-.dashboard-title h2 {
-  font-size: 21px;
-}
-.dashboard-cards {
-  gap: 14px 16px;
-}
-.dashboard-card {
-  min-height: 125px;
-  border-radius: 14px;
-  padding: 17px 18px 14px;
-}
-.dashboard-card.wide-card {
-  min-height: 125px;
-}
-.card-icon {
-  width: 33px;
-  height: 33px;
-  border-radius: 10px;
-  font-size: 18px;
-  margin-bottom: 11px;
-}
-.card-badge {
-  right: 15px;
-  top: 18px;
-  padding: 4px 7px;
-  font-size: 9px;
-}
-.dashboard-card h3 {
-  font-size: 14px;
-  margin-bottom: 6px;
-}
-.dashboard-card p {
-  font-size: 11px;
-  line-height: 1.45;
-}
 .page-heading h1 {
   font-size: 34px;
 }
@@ -2430,13 +2620,6 @@ td {
   .featured-recipe {
     height: 195px;
   }
-  .dashboard-card {
-    padding: 14px;
-    min-height: 120px;
-  }
-  .dashboard-card p {
-    font-size: 10px;
-  }
 }
 @media (max-width: 760px) {
   .sidebar {
@@ -2501,34 +2684,6 @@ td {
     gap: 9px;
     font-size: 9px;
   }
-  .dashboard-title h2 {
-    font-size: 19px;
-  }
-  .dashboard-cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .dashboard-card {
-    grid-column: span 1;
-    min-height: 120px;
-    padding: 13px;
-  }
-  .dashboard-card.wide-card {
-    grid-column: span 2;
-  }
-  .dashboard-card h3 {
-    font-size: 13px;
-  }
-  .dashboard-card p {
-    font-size: 10px;
-  }
-  .card-icon {
-    width: 30px;
-    height: 30px;
-  }
-  .card-badge {
-    font-size: 8px;
-  }
   .page-heading h1 {
     font-size: 29px;
   }
@@ -2563,21 +2718,6 @@ td {
   }
   .featured-meta {
     font-size: 9px;
-  }
-  .dashboard-cards {
-    gap: 8px;
-  }
-  .dashboard-card {
-    min-height: 125px;
-    padding: 11px;
-  }
-  .dashboard-card p {
-    font-size: 9px;
-  }
-  .card-badge {
-    right: 8px;
-    top: 13px;
-    font-size: 7px;
   }
   .recipe-grid {
     grid-template-columns: 1fr;
@@ -3455,19 +3595,6 @@ td {
   font-size: 11px;
   line-height: 1.2;
 }
-.dashboard-cards {
-  align-items: stretch;
-  grid-auto-rows: minmax(125px, auto);
-}
-.dashboard-card {
-  display: flex;
-  height: 100%;
-  flex-direction: column;
-  align-items: flex-start;
-}
-.dashboard-card p {
-  margin-bottom: 0;
-}
 .field select {
   width: 100%;
   height: 46px;
@@ -3554,6 +3681,38 @@ td {
 }
 .recipe-summary .eyebrow {
   margin-bottom: 8px;
+}
+.recipe-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.recipe-favorite-detail {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--muted-2);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+.recipe-favorite-detail:hover {
+  transform: scale(1.08);
+  border-color: var(--accent-border);
+}
+.recipe-favorite-detail.is-favorite {
+  color: #e0457a;
+  border-color: #e0457a55;
 }
 #recipe-dialog .recipe-summary h2 {
   margin: 0 0 9px;
@@ -4118,6 +4277,43 @@ body.sidebar-collapsed .sidebar-theme-toggle {
   margin-top: 14px;
 }
 
+.recipe-detail-actions {
+  margin-top: 10px;
+}
+
+.mealplan-day-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 14px 0;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.mealplan-day-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.mealplan-day-pick:hover,
+.mealplan-day-pick:focus-visible {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.mealplan-day-pick span {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
 .servings-label {
   font-size: 13px;
   font-weight: 600;
@@ -4167,4 +4363,253 @@ body.sidebar-collapsed .sidebar-theme-toggle {
 .ingredient-amount {
   font-weight: 700;
   color: var(--ink);
+}
+
+/* ---------------------------------------------------------------------
+   Shopping list
+   --------------------------------------------------------------------- */
+.shopping-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 17px 19px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted-2);
+}
+.shopping-toolbar strong {
+  color: var(--ink);
+}
+.shopping-group {
+  padding: 16px 19px;
+}
+.shopping-group + .shopping-group {
+  border-top: 1px solid var(--line-soft);
+}
+.shopping-group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.shopping-group-tag {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+  background: var(--accent-soft);
+  color: var(--green-text);
+  padding: 2px 7px;
+  border-radius: 10px;
+}
+.shopping-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shopping-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 8px;
+  border-radius: 10px;
+}
+.shopping-row:hover {
+  background: var(--surface-soft);
+}
+.shopping-empty {
+  padding: 10px 8px;
+  color: var(--muted-3);
+  font-size: 12px;
+  list-style: none;
+}
+.shopping-check {
+  position: relative;
+  display: flex;
+  cursor: pointer;
+}
+.shopping-check input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  cursor: pointer;
+}
+.shopping-check span {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.shopping-check input:checked + span {
+  background: var(--green);
+  border-color: var(--green);
+}
+.shopping-check input:checked + span::after {
+  content: "✓";
+  color: var(--on-accent);
+  font-size: 12px;
+  line-height: 1;
+}
+.shopping-check input:focus-visible + span {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.shopping-row-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.shopping-row-body strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+.shopping-row-meta {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+.shopping-row.is-checked .shopping-row-body strong,
+.shopping-row.is-checked .shopping-row-meta {
+  text-decoration: line-through;
+  color: var(--muted-3);
+}
+.favorite-toggle {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  background: none;
+  border-radius: 999px;
+  color: var(--muted-3);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    color 0.15s ease;
+}
+.favorite-toggle:hover {
+  transform: scale(1.12);
+}
+.favorite-toggle.is-favorite {
+  color: #e0457a;
+}
+
+/* ---------------------------------------------------------------------
+   Meal plan
+   --------------------------------------------------------------------- */
+.mealplan-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.mealplan-day {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mealplan-day-label {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.mealplan-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 10px;
+}
+.mealplan-slot.is-filled {
+  background: var(--surface-soft);
+  padding: 8px;
+  position: relative;
+}
+.mealplan-slot-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: var(--backdrop);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mealplan-slot-remove:hover {
+  background: var(--danger);
+}
+.mealplan-slot-photo {
+  height: 64px;
+  border-radius: 8px;
+  background-size: cover;
+  background-position: center;
+}
+.mealplan-slot div > strong {
+  display: block;
+  font-size: 12px;
+  color: var(--ink);
+}
+.mealplan-slot div > span {
+  font-size: 10px;
+  color: var(--muted-2);
+}
+.mealplan-slot--empty {
+  height: 112px;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--line-strong);
+  background: none;
+  color: var(--muted-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+.mealplan-slot--empty:hover {
+  border-color: var(--accent-border);
+  color: var(--green-text);
+}
+@media (max-width: 1050px) {
+  .mealplan-week {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 700px) {
+  .mealplan-week {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

@@ -11,7 +11,7 @@ const API_FIELDS = ["name", "quantity", "calories", "servingSize", "unit"];
 const UI_CATEGORIES = new Set([
   "Meats & Protein", "Greens", "Grains", "Dairy", "Produce", "Seasonings", "Other",
 ]);
-const STORAGE_LOCATIONS = new Set(["fridge", "freezer", "pantry", "other"]);
+const STORAGE_LOCATIONS = new Set(["fridge", "freezer", "pantry", "seasonings", "other"]);
 
 function storageRead(storage, key) {
   try {

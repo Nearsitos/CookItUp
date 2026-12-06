@@ -31,6 +31,8 @@
         </a>
         <nav id="primary-navigation" class="lsb" aria-label="Main navigation"></nav>
         <span id="nav-count" hidden>0</span>
+        <span id="shopping-nav-count" hidden>0</span>
+        <span id="mealplan-nav-count" hidden>0</span>
         <div class="sidebar-bottom">
           <button
             class="sidebar-theme-toggle"
@@ -95,35 +97,9 @@
             </div>
           </section>
           <div class="dashboard-title"><h2>Dashboard</h2></div>
-          <div class="dashboard-cards">
-            <article class="dashboard-card wide-card" role="link" tabindex="0" data-go="inventory">
-              <span class="card-icon">⌑</span
-              ><span class="card-badge" id="shopping-badge"
-                >12 Items on List</span
-              >
-              <h3>Shopping List</h3>
-              <p>
-                There is a total of <span id="shopping-count">12</span> items in
-                your shopping list, your last update was 5 hours ago.
-              </p>
-            </article>
-            <article class="dashboard-card wide-card" role="link" tabindex="0" data-go="recipes">
-              <span class="card-icon">⑂</span
-              ><span class="card-badge">0 Meals Planned</span>
-              <h3>Meal Plan</h3>
-              <p>
-                No meals are planned yet. Start with a recipe suggestion from
-                your pantry.
-              </p>
-            </article>
-            <article class="dashboard-card" role="link" tabindex="0" data-go="inventory">
-              <span class="card-icon">⟳</span
-              ><span class="card-badge" id="expiry-alert-badge">0 Alerts</span>
-              <h3>Expiring Soon</h3>
-              <p id="expiry-summary">Checking your pantry…</p>
-            </article>
+          <div class="dashboard-bento">
             <article
-              class="dashboard-card highlighted"
+              class="dashboard-card primary-card"
               data-action="add-ingredient"
               role="button"
               tabindex="0"
@@ -134,6 +110,18 @@
                 Quickly scan barcodes, type in items, or manually adjust counts.
               </p>
             </article>
+            <article
+              class="dashboard-card urgent-card"
+              id="expiry-card"
+              role="link"
+              tabindex="0"
+              data-go="inventory"
+            >
+              <span class="card-icon">⟳</span
+              ><span class="card-badge" id="expiry-alert-badge">0 Alerts</span>
+              <h3>Expiring Soon</h3>
+              <p id="expiry-summary">Checking your pantry…</p>
+            </article>
             <article class="dashboard-card" role="link" tabindex="0" data-go="inventory">
               <span class="card-icon">▣</span
               ><span class="card-badge" id="inventory-badge">42 Items</span>
@@ -141,15 +129,6 @@
               <p>
                 View your full digital stock across pantry, fridge, and spice
                 rack.
-              </p>
-            </article>
-            <article class="dashboard-card" role="link" tabindex="0" data-go="preferences">
-              <span class="card-icon">⛨</span
-              ><span class="card-badge hidden" id="prefs-badge">0 Active</span>
-              <h3>Allergies &amp; Preferences</h3>
-              <p>
-                Manage dietary constraints (e.g. Gluten-Free, Vegan, Peanut
-                Allergy).
               </p>
             </article>
             <article class="dashboard-card" role="link" tabindex="0" data-go="recipes">
@@ -161,8 +140,49 @@
                 waste.
               </p>
             </article>
-            <article class="dashboard-card" role="link" tabindex="0" data-go="inventory">
-              <span class="card-icon">▣</span>
+            <article class="dashboard-card span-full" role="link" tabindex="0" data-go="preferences">
+              <span class="card-icon">⛨</span
+              ><span class="card-badge hidden" id="prefs-badge">0 Active</span>
+              <h3>Allergies &amp; Preferences</h3>
+              <p>
+                Manage dietary constraints (e.g. Gluten-Free, Vegan, Peanut
+                Allergy).
+              </p>
+            </article>
+          </div>
+          <div class="dashboard-cards">
+            <article class="dashboard-card" role="link" tabindex="0" data-go="shopping">
+              <span class="card-icon">⌑</span
+              ><span class="card-badge" id="shopping-badge">5 to buy</span>
+              <h3>Shopping List</h3>
+              <p>
+                What you're running low on, plus anything you've added by
+                hand.
+              </p>
+            </article>
+            <article class="dashboard-card" role="link" tabindex="0" data-go="mealplan">
+              <span class="card-icon">⑂</span
+              ><span class="card-badge" id="mealplan-badge">2 Planned</span>
+              <h3>Meal Plan</h3>
+              <p>
+                Slot recipes into the week and build a shopping list around
+                them.
+              </p>
+            </article>
+            <article class="dashboard-card" role="link" tabindex="0" data-go="favorites">
+              <span class="card-icon">♥</span
+              ><span class="card-badge" id="favorites-badge">0 Saved</span>
+              <h3>Favorites</h3>
+              <p>
+                Recipes and shopping items you've starred, all in one place.
+              </p>
+            </article>
+          </div>
+          <p class="dashboard-section-label">Coming soon</p>
+          <div class="dashboard-cards">
+            <article class="dashboard-card coming-soon-card">
+              <span class="card-icon">▣</span
+              ><span class="coming-soon">COMING SOON</span>
               <h3>Smart Import</h3>
               <p>
                 Upload video recipes, scan paper receipts, or integrate AI
@@ -257,6 +277,130 @@
           </div>
           <div class="pref-notice hidden" id="recipe-pref-notice"></div>
           <div class="recipe-grid" id="recipe-grid"></div>
+        </section>
+
+        <section class="page hidden" id="shopping-page">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">
+                <a href="#dashboard" class="crumb-link" data-page="dashboard"
+                  >DASHBOARD</a
+                >
+                · LESS GUESSWORK AT THE STORE
+              </p>
+              <h1>Shopping list</h1>
+              <p class="lede">
+                Everything you're running low on, plus anything you've added
+                by hand.
+              </p>
+            </div>
+            <button class="button primary" id="open-shopping-add">
+              ＋ Add item
+            </button>
+          </div>
+          <section class="panel table-panel">
+            <div class="shopping-toolbar">
+              <span><strong id="shopping-remaining">5</strong> items to buy</span>
+              <button class="text-button" id="clear-checked-shopping">
+                Clear checked
+              </button>
+            </div>
+            <div class="shopping-group">
+              <p class="shopping-group-label">
+                Running low<span class="shopping-group-tag">from your pantry &amp; meal plan</span>
+              </p>
+              <ul class="shopping-list" id="shopping-list-auto"></ul>
+            </div>
+            <div class="shopping-group">
+              <p class="shopping-group-label">
+                Seasonings &amp; condiments<span class="shopping-group-tag">bought less often</span>
+              </p>
+              <ul class="shopping-list" id="shopping-list-seasonings"></ul>
+            </div>
+            <div class="shopping-group">
+              <p class="shopping-group-label">Added by you</p>
+              <ul class="shopping-list" id="shopping-list-manual"></ul>
+            </div>
+          </section>
+          <div class="json-note">
+            <span>✳</span>
+            <div>
+              <strong>Restocks itself.</strong>
+              <p>
+                Items you're running low on land here automatically - check
+                them off as you shop, or clear them once you're done.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="page hidden" id="mealplan-page">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">
+                <a href="#dashboard" class="crumb-link" data-page="dashboard"
+                  >DASHBOARD</a
+                >
+                · PLAN AHEAD, WASTE LESS
+              </p>
+              <h1>Meal plan</h1>
+              <p class="lede">
+                Slot recipes into the week and build a shopping list around
+                them.
+              </p>
+            </div>
+            <button class="button primary" id="open-mealplan-add" data-go="recipes">
+              ＋ Plan a meal
+            </button>
+          </div>
+          <div class="mealplan-week" id="mealplan-week"></div>
+          <div class="json-note">
+            <span>⑂</span>
+            <div>
+              <strong id="mealplan-summary">2 meals planned, 5 days open.</strong>
+              <p>
+                Once your week is set, generate a shopping list for anything
+                you don't already have on hand.
+              </p>
+            </div>
+            <button
+              class="text-button"
+              id="generate-shopping-list"
+              data-action="generate-shopping"
+              data-go="shopping"
+            >
+              Generate shopping list →
+            </button>
+          </div>
+        </section>
+
+        <section class="page hidden" id="favorites-page">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">
+                <a href="#dashboard" class="crumb-link" data-page="dashboard"
+                  >DASHBOARD</a
+                >
+                · YOUR PICKS, ALL IN ONE PLACE
+              </p>
+              <h1>Favorites</h1>
+              <p class="lede">
+                Recipes and shopping items you've starred, all in one place.
+              </p>
+            </div>
+          </div>
+          <section class="panel table-panel">
+            <div class="shopping-group">
+              <p class="shopping-group-label">Favorite recipes</p>
+              <div class="recipe-grid" id="favorite-recipe-grid"></div>
+            </div>
+          </section>
+          <section class="panel table-panel" style="margin-top: 20px">
+            <div class="shopping-group">
+              <p class="shopping-group-label">Favorite shopping items</p>
+              <ul class="shopping-list" id="favorite-shopping-list"></ul>
+            </div>
+          </section>
         </section>
 
         <section class="page hidden" id="settings-page">
@@ -445,6 +589,7 @@
             <option value="fridge">Refrigerated</option>
             <option value="freezer">Frozen</option>
             <option value="pantry">Room temperature</option>
+            <option value="seasonings">Seasonings</option>
             <option value="other" selected>Other</option>
           </select></label
         >
@@ -525,6 +670,46 @@
             Cancel</button
           ><button type="submit" class="button danger" value="confirm">
             Delete
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="mealplan-pick-dialog" aria-labelledby="mealplan-pick-title">
+      <form method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">MEAL PLAN</p>
+            <h2 id="mealplan-pick-title">Add to which day?</h2>
+          </div>
+        </div>
+        <div class="mealplan-day-picker" id="mealplan-day-picker"></div>
+        <div class="dialog-actions">
+          <button type="submit" class="button secondary" value="cancel">
+            Cancel
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="shopping-add-dialog" aria-labelledby="shopping-add-title">
+      <form id="shopping-add-form" method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">SHOPPING LIST</p>
+            <h2 id="shopping-add-title">Add an item</h2>
+          </div>
+        </div>
+        <label class="field full-field"
+          >Item name<input
+            name="name"
+            id="shopping-add-name"
+            required
+            placeholder="e.g. Paper towels"
+        /></label>
+        <div class="dialog-actions">
+          <button type="submit" class="button secondary" value="cancel">
+            Cancel</button
+          ><button type="submit" class="button primary" value="confirm">
+            Add item
           </button>
         </div>
       </form>

@@ -8,7 +8,9 @@ export const LSB_ICONS = {
   household: '<circle cx="12" cy="7" r="3.3"/><circle cx="5.2" cy="9" r="2.6"/><circle cx="18.8" cy="9" r="2.6"/><path d="M12 11.4c-3.6 0-6.4 2.2-6.4 5v3.2h12.8v-3.2c0-2.8-2.8-5-6.4-5z"/><path d="M5.2 12c-2.2 0-4 1.4-4 3.2v2.6h3.4v-1.4c0-1.6.7-3 1.9-4a5 5 0 0 0-1.3-.4zM18.8 12c2.2 0 4 1.4 4 3.2v2.6h-3.4v-1.4c0-1.6-.7-3-1.9-4 .5-.3.9-.4 1.3-.4z"/>',
   inventory: '<path fill-rule="evenodd" d="M3 4h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v1h16V6zm2 4v9h12v-9zm3 2h6v2H9z"/>',
   recipes: '<path d="M6.2 2.5h1.6v6.3a1.4 1.4 0 0 0 1.4 1.4V2.5h1.6v7.7a1.4 1.4 0 0 0 1.4-1.4V2.5H13.800v6.9c0 1.900-1.300 3.400-3.100 3.700v8.400H9.200v-8.400C7.400 12.800 6.200 11.300 6.200 9.400zM17.500 2.500c1.700 0 3 2.600 3 6.100 0 1.800-.9 3-2.100 3.300v10.100h-1.600V2.500z"/>',
-  settings: '<path fill-rule="evenodd" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM10.4 2h3.2l.5 2.4 1.7.7 2.1-1.3 2.300 2.300-1.300 2.100.7 1.700 2.400.5v3.200l-2.400.5-.7 1.700 1.300 2.100-2.300 2.300-2.100-1.300-1.700.7-.5 2.400h-3.200l-.5-2.400-1.700-.7-2.100 1.300-2.300-2.300 1.300-2.100-.7-1.700L2 13.600v-3.200l2.400-.5.7-1.700-1.300-2.100 2.300-2.300 2.100 1.300 1.700-.7z"/>'
+  settings: '<path fill-rule="evenodd" d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM10.4 2h3.2l.5 2.4 1.7.7 2.1-1.3 2.300 2.300-1.300 2.100.7 1.700 2.400.5v3.200l-2.400.5-.7 1.700 1.300 2.100-2.300 2.300-2.100-1.300-1.700.7-.5 2.400h-3.200l-.5-2.400-1.700-.7-2.100 1.300-2.300-2.300 1.300-2.100-.7-1.700L2 13.600v-3.200l2.400-.5.7-1.700-1.300-2.100 2.300-2.300 2.100 1.300 1.700-.7z"/>',
+  shopping: '<path d="M8.5 9.5C8.5 5.9 10 3 12 3s3.5 2.9 3.5 6.5h-2C13.5 6.7 12.8 5 12 5s-1.5 1.7-1.5 4.5h-2z"/><path d="M5 9h14a1 1 0 0 1 1 1l-1.1 10.1A2 2 0 0 1 16.9 22H7.1a2 2 0 0 1-2-1.9L4 10a1 1 0 0 1 1-1z"/>',
+  mealplan: '<rect x="7" y="2" width="2" height="5" rx="1"/><rect x="15" y="2" width="2" height="5" rx="1"/><path fill-rule="evenodd" d="M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM4 9v11c0 .6.4 1 1 1h14a1 1 0 0 0 1-1V9H4zm5 3h3v3H9z"/>'
 };
 
 export function LiquidSidebar(root, items, opts = {}) {
@@ -79,6 +81,7 @@ export function LiquidSidebar(root, items, opts = {}) {
     b.style.cssText = 'position:absolute;left:50%;top:50%;width:' + BI + 'px;height:' + BI + 'px;margin:' + (-BI / 2) + 'px 0 0 ' + (-BI / 2) + 'px;transform:rotate(' + iconRot + 'deg)';
   });
 
+  const pills = [];
   const icos = items.map((it, i) => {
     const s = document.createElementNS(NS, 'svg');
     s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'lsb-ico');
@@ -101,14 +104,23 @@ export function LiquidSidebar(root, items, opts = {}) {
     }
     a.className = 'lsb-hit'; a.setAttribute('aria-label', it.label || 'item');
     { const q = proj(BX + BW / 2 - 4, yOf(i)); a.style.left = q.x + 'px'; a.style.top = q.y + 'px'; }
+    if (!it.disabled) {                                  // a little lift on hover, like the bubble's own spring
+      a.addEventListener('mouseenter', () => s.classList.add('is-hovered'));
+      a.addEventListener('mouseleave', () => s.classList.remove('is-hovered'));
+    }
     iconsEl.appendChild(a); hits.push(a);
+    let pill = null;
     if (it.badge) {                                      // live count pill, text mirrored from another element
-      const src = document.querySelector(it.badge), pill = document.createElement('span');
+      const src = document.querySelector(it.badge);
+      pill = document.createElement('span');
       pill.className = 'lsb-badge'; { const q = proj(BX + BW / 2 + 12, yOf(i) - 22); pill.style.left = q.x + 'px'; pill.style.top = q.y + 'px'; }
-      const sync = () => { pill.textContent = src ? src.textContent : ''; pill.hidden = !pill.textContent.trim(); };
+      // Visibility (empty vs. covered by the bubble) is decided every frame in
+      // render(), from the bubble's live position — not here, just once.
+      const sync = () => { pill.textContent = src ? src.textContent : ''; };
       sync(); if (src) { const mo = new MutationObserver(sync); mo.observe(src, { childList: true, characterData: true, subtree: true }); observers.push(mo); }
       iconsEl.appendChild(pill);
     }
+    pills.push(pill);
     return s;
   });
 
@@ -196,7 +208,12 @@ export function LiquidSidebar(root, items, opts = {}) {
     if (shownB !== toIdx) { shownB = toIdx; bB.innerHTML = svgOf(items[toIdx]); }
     bA.style.opacity = running ? 1 - ib : 0; bB.style.opacity = running ? ib : 1;
 
-    for (let i = 0; i < icos.length; i++) icos[i].style.opacity = (clamp(Math.abs(yOf(i) - y) / (70 * K), 0, .92) * (items[i].disabled ? .45 : 1)).toFixed(3);
+    for (let i = 0; i < icos.length; i++) {
+      icos[i].style.opacity = (clamp(Math.abs(yOf(i) - y) / (70 * K), 0, .92) * (items[i].disabled ? .45 : 1)).toFixed(3);
+      // The bubble balloons out over whichever row it's resting on or passing
+      // through; hide that row's count pill rather than let the two overlap.
+      if (pills[i]) pills[i].hidden = !pills[i].textContent.trim() || Math.abs(yOf(i) - y) < BD * .62;
+    }
   }
 
   function tick(now) {
@@ -234,6 +251,8 @@ const ITEMS = [
   { label: 'Household', disabled: true,     icon: 'household' },
   { label: 'Inventory', page: 'inventory', icon: 'inventory', badge: '#nav-count' },
   { label: 'Recipes',   page: 'recipes',   icon: 'recipes' },
+  { label: 'Shopping List', page: 'shopping', icon: 'shopping', badge: '#shopping-nav-count' },
+  { label: 'Meal Plan', page: 'mealplan', icon: 'mealplan', badge: '#mealplan-nav-count' },
   { label: 'Settings',  page: 'settings',  icon: 'settings' }
 ];
 // Pages that are children of a nav item light that item up.
