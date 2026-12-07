@@ -68,6 +68,15 @@
   --lsb-icon: #8b8d9b;
   --lsb-drop: 0 12px 24px #00000066;
   --lsb-bubble-shadow: 0 6px 14px #00000073;
+
+  /* Frosted glass: the same bubble-glass look as the sidebar, applied to
+     dashboard cards. More transparent than --paper-glass so the page's
+     background glow shows through. */
+  --glass-bg: #1e222b73;
+  --glass-bg-soft: #1e222b47;
+  --glass-border: #ffffff17;
+  --glass-highlight: #ffffff14;
+  --glass-shadow: 0 16px 40px #00000040;
 }
 
 /* ---------- Light variant (same purple accent) ---------- */
@@ -135,6 +144,14 @@
   --lsb-icon: #8d85a3;
   --lsb-drop: 0 12px 22px #3c1e6440;
   --lsb-bubble-shadow: 0 6px 14px #5a2a8a55;
+
+  /* Frosted glass: the same bubble-glass look as the sidebar, applied to
+     dashboard cards. */
+  --glass-bg: #ffffffa3;
+  --glass-bg-soft: #ffffff70;
+  --glass-border: #8f27c924;
+  --glass-highlight: #ffffffb0;
+  --glass-shadow: 0 16px 40px #3c1e6426;
 }
 
 /* "Fresh" stays green so it still reads as a status, not as brand colour. */
@@ -204,7 +221,11 @@ body {
 .lsb-layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; filter: drop-shadow(var(--lsb-drop)); }
 .lsb-layer use { transition: fill .35s ease; }
 .lsb-icons, .lsb-bubble { pointer-events: none; }
-.lsb-ico { position: absolute; fill: var(--lsb-icon, #8b8d9b); display: block; }
+.lsb-ico {
+  position: absolute; fill: var(--lsb-icon, #8b8d9b); display: block;
+  transition: transform .18s cubic-bezier(.34, 1.56, .64, 1);
+}
+.lsb-ico.is-hovered { transform: scale(1.22); }
 .lsb-hit {
   position: absolute; width: 84px; height: 66px; margin: -33px 0 0 -42px;
   cursor: pointer; background: none; border: 0; padding: 0; border-radius: 18px;

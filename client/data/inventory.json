@@ -86,5 +86,27 @@
     "servingSize": 100,
     "unit": "piece",
     "expiryDate": null
+  },
+  {
+    "id": "food-9",
+    "name": "Olive oil",
+    "category": "Seasonings",
+    "storage": "seasonings",
+    "quantity": 1,
+    "calories": 884,
+    "servingSize": 100,
+    "unit": "bottle",
+    "expiryDate": null
+  },
+  {
+    "id": "food-10",
+    "name": "Garlic",
+    "category": "Seasonings",
+    "storage": "seasonings",
+    "quantity": 3,
+    "calories": 149,
+    "servingSize": 100,
+    "unit": "clove",
+    "expiryDate": null
   }
 ]
