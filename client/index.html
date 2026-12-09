@@ -592,8 +592,39 @@
           </button>
         </div>
         <p class="form-hint">
-          Add an item from the starter list or enter your own.
+          Scan or type a barcode to fill this in automatically, or enter the
+          details yourself.
         </p>
+        <div class="field full-field barcode-field">
+          <label for="barcode-input">Barcode (optional)</label>
+          <div class="barcode-row">
+            <input
+              id="barcode-input"
+              name="barcode"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder="e.g. 012000161155"
+              aria-describedby="barcode-status"
+            /><button type="button" class="button secondary" id="barcode-lookup">
+              Look up</button
+            ><button
+              type="button"
+              class="button secondary"
+              id="barcode-scan"
+              hidden
+            >
+              <span aria-hidden="true">📷</span> Scan
+            </button>
+          </div>
+          <div class="barcode-camera" id="barcode-camera" hidden>
+            <video id="barcode-video" playsinline muted></video>
+            <p>Point the camera at the barcode.</p>
+            <button type="button" class="button secondary" id="barcode-cancel">
+              Stop scanning
+            </button>
+          </div>
+          <p class="barcode-status" id="barcode-status" role="status"></p>
+        </div>
         <label class="field full-field"
           >Ingredient name<input
             name="name"
@@ -650,14 +681,30 @@
                 +
               </button>
             </div></label
-          ><label class="field"
-            >Serving size (g) (optional)<input
-              name="servingSize"
-              type="number"
-              min="1"
-              step="any"
-              placeholder="100"
-          /></label>
+          ><div class="field">
+            <label for="serving-size">Serving size (optional)</label>
+            <div class="serving-row">
+              <input
+                id="serving-size"
+                name="servingSize"
+                type="number"
+                min="0.01"
+                step="any"
+              /><select
+                name="servingUnit"
+                id="serving-unit"
+                aria-label="Serving size unit"
+              >
+                <option value="oz" selected>oz</option>
+                <option value="fl oz">fl oz</option>
+                <option value="cup">cup</option>
+                <option value="tbsp">tbsp</option>
+                <option value="tsp">tsp</option>
+                <option value="g">g</option>
+                <option value="ml">ml</option>
+              </select>
+            </div>
+          </div>
         </div>
         <label class="field full-field"
           >Calories per serving (optional)<input
@@ -665,11 +712,14 @@
             type="number"
             min="0"
             step="any"
-            placeholder="100"
         /></label>
         <label class="field full-field"
-          >Expiry date (optional)<input name="expiryDate" type="date"
+          >Expiry date (optional)<input
+            name="expiryDate"
+            type="date"
+            aria-describedby="expiry-hint"
         /></label>
+        <p class="field-hint" id="expiry-hint" aria-live="polite"></p>
         <div class="form-error" id="form-error" role="alert"></div>
         <div class="dialog-actions">
           <button type="button" class="button secondary" id="cancel-dialog">
@@ -743,6 +793,7 @@
         </div>
       </form>
     </dialog>
+    <div id="print-area" class="print-area" aria-hidden="true"></div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
