@@ -4281,6 +4281,213 @@ body.sidebar-collapsed .sidebar-theme-toggle {
   margin-top: 10px;
 }
 
+/* --- Gemini recipe ideas and substitutions ----------------------------- */
+.ai-ideas-panel {
+  margin: 18px 0 22px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-soft);
+}
+
+.ai-ideas-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.ai-ideas-heading h2 {
+  margin: 3px 0 5px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: clamp(20px, 2vw, 27px);
+}
+
+.ai-ideas-heading .lede {
+  margin: 0;
+  font-size: 13px;
+}
+
+.ai-ideas-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-ideas-controls .field {
+  min-width: 165px;
+  max-width: 220px;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.ai-ideas-controls select {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.ai-ideas-status {
+  min-height: 18px;
+  margin: 12px 0 4px;
+  color: var(--muted-2);
+  font-size: 12px;
+}
+
+.ai-privacy-note {
+  margin: 14px 0 0;
+  color: var(--muted-3);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.ai-recipe-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ai-recipe-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+}
+
+.ai-recipe-card__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-3);
+  font-size: 10px;
+}
+
+.ai-recipe-pill {
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ai-recipe-card h3 {
+  margin: 11px 0 5px;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 17px;
+}
+
+.ai-recipe-card > p,
+.ai-recipe-section p {
+  margin: 0;
+  color: var(--muted-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-recipe-section {
+  margin-top: 11px;
+}
+
+.ai-recipe-section h4 {
+  margin: 0 0 5px;
+  color: var(--muted-3);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ai-recipe-section ul,
+.ai-substitution-results {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 17px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.ai-recipe-section li,
+.ai-substitution-results li {
+  padding-left: 2px;
+}
+
+.ai-recipe-section li span,
+.ai-substitution-results li span {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-3);
+  font-size: 11px;
+}
+
+.ai-recipe-steps {
+  margin-top: 12px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.ai-recipe-steps summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ai-recipe-steps ol {
+  display: grid;
+  gap: 5px;
+  padding-left: 20px;
+  color: var(--muted-2);
+  line-height: 1.45;
+}
+
+.ai-substitution-panel {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.ai-substitution-panel > p:not(.ai-ideas-status) {
+  margin: 0 0 10px;
+  color: var(--muted-2);
+  font-size: 12px;
+}
+
+.ai-substitution-results:not(:empty) {
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .ai-ideas-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 700px) {
+  .ai-recipe-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ai-ideas-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .ai-ideas-controls .field {
+    max-width: none;
+  }
+}
+
 .mealplan-day-picker {
   display: flex;
   flex-direction: column;

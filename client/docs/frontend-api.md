@@ -30,6 +30,10 @@ The inventory screen uses `inventoryService.js` in both modes. Mock mode loads t
 
 The recipe UI loads its collection through `recipesService.js`. Mock mode reads `client/data/recipes.json` (with the existing in-app mock fallback if that file is unavailable); API mode calls `GET /api/recipes` and displays loading, empty, or error state without using mock data on failure. Recipe values are normalized to the UI shape, including `time_minutes` to `time`. Missing optional time, servings, and calories are shown as unlisted; nullable image, category, and description values use neutral presentation defaults. The collection includes the ingredients and steps needed by the existing detail dialog, so opening a card does not make another request. `getRecipeById()` remains available for a future detail flow that needs it. The service's mock paths are document-relative `./data/...`; `client/mock-data/` contains empty placeholder files.
 
+The recipe page can call Gemini through the backend whether recipe and pantry data are currently in mock mode or API mode. These AI actions always use the configured API base URL and require the Express server to be running with `GEMINI_API_KEY` configured in its private `.env`. The browser never receives the provider key.
+
+AI requests include the currently loaded pantry items and the dietary preferences selected in the browser. Use sample inventory for a presentation if you do not want real pantry details sent to Gemini; free-tier content may be used by Google to improve its products. The server opts out of stored Interactions records with `store: false`.
+
 ## Configuration reference
 
 | Browser setting | Default | Purpose |

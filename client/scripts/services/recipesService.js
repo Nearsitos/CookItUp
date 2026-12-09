@@ -22,6 +22,15 @@ export async function getRecipeById(id) {
   return recipe;
 }
 
+// AI requests always go through Express so the Gemini key stays server-side.
+export async function suggestRecipes(input) {
+  return api.post('/api/recipes/ai/suggestions', input);
+}
+
+export async function getRecipeSubstitutions(input) {
+  return api.post('/api/recipes/ai/substitutions', input);
+}
+
 // Recipe creation is not part of the implemented backend contract yet.
 export async function addItem(item) {
   if (getDataMode() === "api") {

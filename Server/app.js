@@ -6,6 +6,7 @@ import { createDevelopmentUserMiddleware } from './middleware/developmentUser.js
 import { errorHandler } from './middleware/errorHandler.js';
 import { createInventoryRouter } from './routes/inventoryRoutes.js';
 import { createRecipeRouter } from './routes/recipeRoutes.js';
+import { createRecipeAiRouter } from './routes/recipeAiRoutes.js';
 
 const DEFAULT_CORS_ORIGINS = ['http://localhost:8000', 'http://127.0.0.1:8000'];
 
@@ -62,6 +63,8 @@ export function createApp({ database = pool } = {}) {
 
   // Shared recipe reads do not depend on a development or authenticated user.
   app.use('/api/recipes', createRecipeRouter({ database }));
+  // AI requests are stateless and use only the pantry/preferences sent for this request.
+  app.use('/api/recipes/ai', createRecipeAiRouter());
 
   // Health checks stay independent of application identity. Feature API
   // routes mounted below this point receive the development user context.

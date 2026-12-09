@@ -121,6 +121,47 @@ Returns `200` and one recipe in the same shape as a collection item. Ingredient 
 
 Statuses: `200`, `400` for an empty or overlong ID, `404 NOT_FOUND` when the recipe is absent, and `500` for database failures, malformed steps, or unresolved ingredient relationships. Stored-data failures use the generic error envelope; no partially assembled recipe is returned.
 
+## Implemented: Gemini recipe suggestions and substitutions
+
+AI calls are stateless `POST` requests to the server. The API uses Gemini's Interactions endpoint with JSON-schema output and `store: false`; the API key remains in server environment configuration. The API also applies an in-memory limit of 8 AI requests per source IP per minute. Recipe and inventory names are treated as untrusted data, and the server validates the returned structure and filters obvious dietary/allergen conflicts. Generated food suggestions are not a guarantee of allergy safety; users must check package labels.
+
+### `POST /api/recipes/ai/suggestions`
+
+Request:
+
+```json
+{
+  "inventory": [
+    { "name": "Spinach", "quantity": 1, "unit": "bag", "expiryDate": "2026-12-10" }
+  ],
+  "preferences": { "diets": ["vegetarian"], "allergies": ["peanuts"] },
+  "priority": "expiring_first",
+  "context": "quick dinner"
+}
+```
+
+`inventory` accepts up to 60 objects with `name` (1–120 characters), optional non-negative numeric `quantity`, optional `unit`, and optional `expiryDate` (`YYYY-MM-DD` or `null`). `preferences.diets` and `preferences.allergies` use the IDs available in `client/scripts/dietary.js`. `priority` is `expiring_first` or `none`; `context` is up to 120 characters.
+
+Returns `200` with `{ "recipes": [...] }`. Each recipe includes `title`, `description`, `category`, `timeMinutes`, `ingredients`, `usesInventory`, `missingIngredients`, `steps`, and `substitutions` (`ingredient`, `replacement`, `reason`). Requests return `400 VALIDATION_ERROR` for invalid input, `429 AI_RATE_LIMITED` when the local request limit is reached, `503 AI_NOT_CONFIGURED` when `GEMINI_API_KEY` is missing, `503 AI_UNAVAILABLE` when Gemini cannot be reached, or a safe provider error when Gemini rejects/limits the request.
+
+### `POST /api/recipes/ai/substitutions`
+
+Request:
+
+```json
+{
+  "recipe": { "name": "Spinach & feta omelet", "ingredients": ["Eggs", "Spinach", "Feta cheese"] },
+  "inventory": [{ "name": "Spinach", "quantity": 1, "unit": "bag" }],
+  "preferences": { "diets": [], "allergies": ["dairy"] }
+}
+```
+
+Returns `200` with `{ "substitutions": [{ "ingredient", "replacement", "reason" }] }`. Unsafe suggestions are filtered against the submitted restrictions. There is no recipe persistence or schema migration for generated results.
+
+### Gemini server configuration
+
+Set `GEMINI_API_KEY` in the server's private `.env`. `GEMINI_MODEL` is optional and defaults to `gemini-3.8-flash`. Never set either value in browser configuration or commit a real key. The frontend sends the current pantry contents and selected dietary preferences in each request. Gemini's free tier may use submitted content to improve Google's products; users should use sample pantry data for a presentation if they do not want to share real inventory.
+
 ## Frontend compatibility notes
 
 - `client/data/inventory.json` and `client/data/recipes.json` use the same public field names as the API. Inventory database numeric decimals are mapped to JSON numbers, and recipe `time_minutes` maps to `time`.
@@ -140,7 +181,6 @@ This pre-existing database health check is not a feature API response. It return
 
 The following ideas are not working API endpoints and must not be treated as available:
 
-- Recipe suggestion/recommendation or AI generation.
 - Barcode or receipt scanning.
 - Dietary preference GET/PUT routes.
 - Recipe creation, update, or deletion.

@@ -18,6 +18,7 @@ import { createInventoryStore } from "./inventoryStore.js";
 import { createRecipeStore } from "./recipeStore.js";
 import { categoryOptions, filterRecipes } from "./recipeFiltering.js";
 import { scaleQuantity, formatAmount } from "./utils/servings.js";
+import { getRecipeSubstitutions, suggestRecipes } from "./services/recipesService.js";
 const foodEmojis = {
   avocado: "🥑",
   "baby spinach": "🥬",
@@ -87,6 +88,12 @@ const state = {
   recipes: [],
   recipesStatus: "loading",
   recipesError: "",
+  aiRecipes: [],
+  aiRecipeStatus: "idle",
+  aiRecipeError: "",
+  aiSubstitutions: [],
+  aiSubstitutionStatus: "idle",
+  aiSubstitutionError: "",
   page: "dashboard",
   search: "",
   sort: "expiry", // most expired first by default
@@ -740,6 +747,7 @@ function render() {
   renderProfile();
   renderInventory();
   renderRecipes();
+  renderAIRecipeSuggestions();
   renderPreferences();
   renderShoppingList();
   renderMealPlan();
@@ -1268,6 +1276,112 @@ function renderRecipes() {
       ? '<div class="panel"><strong>None of these recipes fit your preferences yet.</strong><p class="lede">Use “Show them” above to see them anyway.</p></div>'
       : '<div class="panel"><strong>No recipes match these filters.</strong><p class="lede">Try another category or search term.</p></div>');
 }
+
+function renderAIRecipeSuggestions() {
+  const status = $("#ai-recipe-status");
+  const results = $("#ai-recipe-results");
+  const button = $("#generate-ai-recipes");
+  if (!status || !results || !button) return;
+
+  button.disabled = state.aiRecipeStatus === "loading" || state.inventoryStatus === "loading";
+  button.textContent = state.aiRecipeStatus === "loading" ? "Gemini is thinking…" : "Get recipe ideas";
+  if (state.aiRecipeStatus === "loading") {
+    status.textContent = "Gemini is matching recipes to your pantry and preferences…";
+  } else if (state.aiRecipeStatus === "error") {
+    status.textContent = state.aiRecipeError;
+  } else if (state.aiRecipeStatus === "ready" && state.aiRecipes.length === 0) {
+    status.textContent = "Gemini could not find a suggestion that passed the preference checks. Try changing the context or restrictions.";
+  } else if (state.aiRecipeStatus === "ready") {
+    status.textContent = `${state.aiRecipes.length} idea${state.aiRecipes.length === 1 ? "" : "s"} ready. Check ingredients and labels before cooking.`;
+  } else {
+    status.textContent = "Choose a cooking goal, then ask Gemini for ideas.";
+  }
+
+  results.innerHTML = state.aiRecipes.map((recipe) => {
+    const swaps = recipe.substitutions.length
+      ? `<section class="ai-recipe-section"><h4>Easy swaps</h4><ul>${recipe.substitutions.map((swap) => `<li><strong>${escapeHtml(swap.ingredient)} → ${escapeHtml(swap.replacement)}</strong><span>${escapeHtml(swap.reason)}</span></li>`).join("")}</ul></section>`
+      : "";
+    const onHand = recipe.usesInventory.length
+      ? `<section class="ai-recipe-section"><h4>From your pantry</h4><p>${recipe.usesInventory.map(escapeHtml).join(", ")}</p></section>`
+      : "";
+    const missing = recipe.missingIngredients.length
+      ? `<section class="ai-recipe-section"><h4>You may need</h4><p>${recipe.missingIngredients.map(escapeHtml).join(", ")}</p></section>`
+      : "";
+    return `<article class="ai-recipe-card"><div class="ai-recipe-card__top"><span class="ai-recipe-pill">Gemini idea</span><span>${recipe.timeMinutes} min · ${escapeHtml(recipe.category)}</span></div><h3>${escapeHtml(recipe.title)}</h3><p>${escapeHtml(recipe.description)}</p>${onHand}${missing}<section class="ai-recipe-section"><h4>Ingredients</h4><ul>${recipe.ingredients.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section>${swaps}<details class="ai-recipe-steps"><summary>Cooking steps</summary><ol>${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol></details></article>`;
+  }).join("");
+}
+
+async function generateAIRecipes() {
+  if (state.inventoryStatus !== "ready") {
+    state.aiRecipeStatus = "error";
+    state.aiRecipeError = "Wait for your pantry to finish loading, then try again.";
+    renderAIRecipeSuggestions();
+    return;
+  }
+  state.aiRecipeStatus = "loading";
+  state.aiRecipeError = "";
+  state.aiRecipes = [];
+  renderAIRecipeSuggestions();
+  try {
+    const result = await suggestRecipes({
+      inventory: state.inventory.map(({ name, quantity, unit, expiryDate }) => ({ name, quantity, unit, expiryDate })),
+      preferences: state.prefs,
+      priority: $("#ai-recipe-priority").value,
+      context: $("#ai-recipe-context").value,
+    });
+    state.aiRecipes = result.recipes;
+    state.aiRecipeStatus = "ready";
+  } catch (error) {
+    state.aiRecipeStatus = "error";
+    state.aiRecipeError = error?.message || "Could not get recipe ideas from Gemini.";
+  }
+  renderAIRecipeSuggestions();
+}
+
+function renderAISubstitutions() {
+  const status = $("#ai-substitution-status");
+  const results = $("#ai-substitution-results");
+  const button = $("#get-ai-substitutions");
+  if (!status || !results || !button) return;
+  button.disabled = state.aiSubstitutionStatus === "loading";
+  button.textContent = state.aiSubstitutionStatus === "loading" ? "Finding swaps…" : "Suggest ingredient swaps";
+  if (state.aiSubstitutionStatus === "loading") {
+    status.textContent = "Gemini is looking for practical alternatives…";
+  } else if (state.aiSubstitutionStatus === "error") {
+    status.textContent = state.aiSubstitutionError;
+  } else if (state.aiSubstitutionStatus === "ready" && state.aiSubstitutions.length === 0) {
+    status.textContent = "No safe swaps were found for this recipe and your current preferences.";
+  } else if (state.aiSubstitutionStatus === "ready") {
+    status.textContent = "Review each swap and check package labels for allergens.";
+  } else {
+    status.textContent = "Ask Gemini for alternatives using your pantry and preferences.";
+  }
+  results.innerHTML = state.aiSubstitutions.map((swap) =>
+    `<li><strong>${escapeHtml(swap.ingredient)} → ${escapeHtml(swap.replacement)}</strong><span>${escapeHtml(swap.reason)}</span></li>`,
+  ).join("");
+}
+
+async function generateAISubstitutions() {
+  const recipe = state.recipes.find((item) => item.id === openRecipeId);
+  if (!recipe) return;
+  state.aiSubstitutionStatus = "loading";
+  state.aiSubstitutionError = "";
+  state.aiSubstitutions = [];
+  renderAISubstitutions();
+  try {
+    const result = await getRecipeSubstitutions({
+      recipe: { name: recipe.name, ingredients: recipe.ingredients },
+      inventory: state.inventory.map(({ name, quantity, unit, expiryDate }) => ({ name, quantity, unit, expiryDate })),
+      preferences: state.prefs,
+    });
+    state.aiSubstitutions = result.substitutions;
+    state.aiSubstitutionStatus = "ready";
+  } catch (error) {
+    state.aiSubstitutionStatus = "error";
+    state.aiSubstitutionError = error?.message || "Could not get ingredient swaps from Gemini.";
+  }
+  renderAISubstitutions();
+}
 // Shared recipe-card markup for the Recipes grid and the Favorites page.
 function recipeCardHtml({ recipe, hits, missing, diet }) {
   return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80"}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}</div><div class="recipe-body"><h3>${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
@@ -1548,6 +1662,9 @@ function openRecipe(id) {
   const recipe = state.recipes.find((item) => item.id === id);
   if (!recipe) return;
   openRecipeId = recipe.id;
+  state.aiSubstitutionStatus = "idle";
+  state.aiSubstitutionError = "";
+  state.aiSubstitutions = [];
   const scalable = canScale(recipe);
   servingsView = scalable ? { recipe, count: Number(recipe.servings) } : null;
   const { hits, missing } = recipeMatch(recipe);
@@ -1644,6 +1761,13 @@ function openRecipe(id) {
           <h3>Ingredients</h3>
           ${ingredientContent}
         </section>
+        <section class="recipe-section ai-substitution-panel">
+          <h3>Need an ingredient swap?</h3>
+          <p>Ask Gemini for alternatives that fit your pantry and preferences.</p>
+          <button class="button secondary" id="get-ai-substitutions" type="button">Suggest ingredient swaps</button>
+          <p class="ai-ideas-status" id="ai-substitution-status" role="status" aria-live="polite">Ask Gemini for alternatives using your pantry and preferences.</p>
+          <ul class="ai-substitution-results" id="ai-substitution-results"></ul>
+        </section>
         ${missingIngredientsSection}
         <section class="recipe-section recipe-section--steps">
           <h3>Steps</h3>
@@ -1651,10 +1775,19 @@ function openRecipe(id) {
         </section>
       </div>`;
   updateServings();
+  renderAISubstitutions();
   $("#recipe-dialog").showModal();
 }
 
 document.addEventListener("click", (event) => {
+  if (event.target.closest("#generate-ai-recipes")) {
+    void generateAIRecipes();
+    return;
+  }
+  if (event.target.closest("#get-ai-substitutions")) {
+    void generateAISubstitutions();
+    return;
+  }
   if (event.target.closest("[data-retry-recipes]")) {
     void loadRecipes({ renderDuringLoad: true });
     return;

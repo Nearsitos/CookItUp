@@ -11,9 +11,10 @@ Respect diet preferences and restrictions (allergies, vegetarian, etc.)
 Use context such as "quick dinner" or "meal prep" to shape suggestions
 Scan a barcode or receipt to add items automatically
 
-## Status: MVP prototype (Sprint 2 backend in progress).
-The UI still uses starter data and browser storage. A starter Express API and
-MySQL inventory backend are now available; see our [roadmap](#roadmap).
+## Status: MVP prototype (Sprint 3 AI integration in progress).
+The app supports mock/API data modes, a starter Express/MySQL backend, and
+server-side Gemini recipe suggestions and ingredient substitutions. See the
+[API contract](client/docs/api-contract.md) and [frontend API setup](client/docs/frontend-api.md).
 
 ## Tech stack
 * MVP prototype	Planned.
@@ -89,6 +90,11 @@ docs/                   Architecture, API contract, DB schema
 The one rule that matters
 Views call services. Services decide where data comes from. Today services read from mock-data/. Later they call /api/.... Because of this, switching to the real backend should not require changing any view code.
 
+Gemini recipe actions are served through Express at `/api/recipes/ai/` and
+require `GEMINI_API_KEY` in the private server `.env`. The key must never be
+placed in browser code. Use sample pantry entries for a free-tier presentation
+if you do not want real inventory sent to Google.
+
 ## Security rules
 * Never put an API key in anything under client/. Browser code is public.
 * AI and OCR calls happen on the server only.
@@ -122,7 +128,7 @@ Ask the assistant to explain anything you don't understand.
 The following items I plan to fix, improve, and/or add to this project in the future:
  * Sprint 1: App shell, inventory view, preferences form, mock recipe suggestions, scan UI with fake results
  * Sprint 2: Backend skeleton, MySQL schema, inventory CRUD
- * Sprint 3: AI recipe endpoint using inventory, expiry, and preferences
+ * Sprint 3: Gemini recipe suggestions and ingredient substitutions
  * Sprint 4: Real barcode scanning, then receipt OCR
 
 Later: 

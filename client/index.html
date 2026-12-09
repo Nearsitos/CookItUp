@@ -276,6 +276,35 @@
             <span class="match-caption" id="match-caption"></span>
           </div>
           <div class="pref-notice hidden" id="recipe-pref-notice"></div>
+          <section class="ai-ideas-panel" aria-labelledby="ai-ideas-title">
+            <div class="ai-ideas-heading">
+              <div>
+                <p class="eyebrow">GEMINI-POWERED</p>
+                <h2 id="ai-ideas-title">Make something with what you have</h2>
+                <p class="lede">Get recipe ideas and ingredient swaps tailored to your pantry.</p>
+              </div>
+              <div class="ai-ideas-controls">
+                <label class="field">Cooking goal
+                  <select id="ai-recipe-context">
+                    <option value="quick dinner">Quick dinner</option>
+                    <option value="quick lunch">Quick lunch</option>
+                    <option value="simple meal prep">Simple meal prep</option>
+                    <option value="comforting weeknight meal">Comforting weeknight meal</option>
+                  </select>
+                </label>
+                <label class="field">Pantry priority
+                  <select id="ai-recipe-priority">
+                    <option value="expiring_first">Use soon-to-expire food first</option>
+                    <option value="none">Any pantry match</option>
+                  </select>
+                </label>
+                <button class="button primary" id="generate-ai-recipes" type="button">Get recipe ideas</button>
+              </div>
+            </div>
+            <p class="ai-ideas-status" id="ai-recipe-status" role="status" aria-live="polite">Choose a cooking goal, then ask Gemini for ideas.</p>
+            <div class="ai-recipe-grid" id="ai-recipe-results"></div>
+            <p class="ai-privacy-note">Your pantry and dietary choices are sent to Gemini for this request. Free-tier content may be used by Google to improve its products. AI suggestions are not allergy guarantees; always check ingredient labels.</p>
+          </section>
           <div class="recipe-grid" id="recipe-grid"></div>
         </section>
 
