@@ -9,6 +9,9 @@ import {
   ALLERGENS,
   DIETS,
   allergenLabel,
+  builtInAllergenFor,
+  cleanCustomAllergy,
+  CUSTOM_ALLERGY_LIMIT,
   checkRecipe,
   dietLabel,
   emptyPreferences,
@@ -432,9 +435,13 @@ function loadPreferences() {
       Array.isArray(list)
         ? list.filter((id) => options.some((option) => option.id === id))
         : [];
+    const custom = Array.isArray(saved?.customAllergies)
+      ? saved.customAllergies.filter((term) => typeof term === "string").map(cleanCustomAllergy)
+      : [];
     return {
       diets: known(saved?.diets, DIETS),
       allergies: known(saved?.allergies, ALLERGENS),
+      customAllergies: [...new Set(custom.filter(Boolean))].slice(0, CUSTOM_ALLERGY_LIMIT),
     };
   } catch {
     return emptyPreferences();
@@ -644,16 +651,21 @@ function removeMealPlanDay(dayKey) {
   renderDashboard();
 }
 function preferenceCount() {
-  return state.prefs.diets.length + state.prefs.allergies.length;
+  return (
+    state.prefs.diets.length +
+    state.prefs.allergies.length +
+    (state.prefs.customAllergies?.length ?? 0)
+  );
 }
 function preferenceSummary() {
   const parts = [];
   if (state.prefs.diets.length)
     parts.push(state.prefs.diets.map(dietLabel).join(", "));
-  if (state.prefs.allergies.length)
-    parts.push(
-      `avoiding ${state.prefs.allergies.map((id) => allergenLabel(id).toLowerCase()).join(", ")}`,
-    );
+  const avoiding = [
+    ...state.prefs.allergies.map((id) => allergenLabel(id).toLowerCase()),
+    ...(state.prefs.customAllergies ?? []),
+  ];
+  if (avoiding.length) parts.push(`avoiding ${avoiding.join(", ")}`);
   const text = parts.join(" · ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -1446,10 +1458,19 @@ function buildPreferenceOptions() {
     option("diets", item, `<small>${escapeHtml(item.hint)}</small>`),
   ).join("");
 }
+function renderCustomAllergies() {
+  $("#custom-allergy-list").innerHTML = (state.prefs.customAllergies ?? [])
+    .map(
+      (term) =>
+        `<li class="custom-allergy"><span>${escapeHtml(term)}</span><button type="button" class="custom-allergy-remove" data-remove-allergy="${escapeHtml(term)}" aria-label="Remove ${escapeHtml(term)}">×</button></li>`,
+    )
+    .join("");
+}
 function renderPreferences() {
   document.querySelectorAll("[data-pref-kind]").forEach((input) => {
     input.checked = state.prefs[input.dataset.prefKind].includes(input.value);
   });
+  renderCustomAllergies();
   const all = rankedRecipes();
   const hidden = all.filter((item) => item.diet.hidden).length;
   const flagged = all.filter((item) => item.diet.flagged).length;
@@ -2715,8 +2736,63 @@ $("#preferences-page").addEventListener("change", (event) => {
   savePreferences();
   render();
 });
+// "Something else?" allergies.
+function setCustomAllergyHint(message, tone = "") {
+  const hint = $("#custom-allergy-hint");
+  hint.textContent = message.charAt(0).toUpperCase() + message.slice(1);
+  hint.className = `custom-allergy-hint${tone ? ` custom-allergy-hint--${tone}` : ""}`;
+}
+$("#custom-allergy-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = $("#custom-allergy-input");
+  const term = cleanCustomAllergy(input.value);
+  if (!/[a-z0-9]/.test(term)) {
+    setCustomAllergyHint("Type the food you're allergic to, e.g. kiwi.", "error");
+    input.focus();
+    return;
+  }
+  const builtIn = builtInAllergenFor(term);
+  if (builtIn) {
+    // One of the checkboxes above already covers it, and catches more.
+    if (!state.prefs.allergies.includes(builtIn))
+      state.prefs.allergies = [...state.prefs.allergies, builtIn];
+    setCustomAllergyHint(
+      `${allergenLabel(builtIn)} is in the list above, so it's been turned on. It also catches related ingredients.`,
+      "success",
+    );
+  } else {
+    const list = state.prefs.customAllergies ?? [];
+    if (list.includes(term)) {
+      setCustomAllergyHint(`${term} is already in your list.`, "error");
+      input.select();
+      return;
+    }
+    if (list.length >= CUSTOM_ALLERGY_LIMIT) {
+      setCustomAllergyHint(`You can add up to ${CUSTOM_ALLERGY_LIMIT}. Remove one first.`, "error");
+      return;
+    }
+    state.prefs.customAllergies = [...list, term];
+    setCustomAllergyHint(`Recipes with ${term} are now hidden.`, "success");
+  }
+  input.value = "";
+  savePreferences();
+  render();
+  input.focus();
+});
+$("#custom-allergy-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove-allergy]");
+  if (!button) return;
+  const term = button.dataset.removeAllergy;
+  state.prefs.customAllergies = (state.prefs.customAllergies ?? []).filter((item) => item !== term);
+  savePreferences();
+  render();
+  setCustomAllergyHint(`${term} removed.`);
+  $("#custom-allergy-input").focus();
+});
+
 $("#clear-preferences").addEventListener("click", () => {
   state.prefs = emptyPreferences();
+  setCustomAllergyHint("Recipes with these words in an ingredient are hidden too.");
   savePreferences();
   render();
   $("[data-pref-kind]").focus(); // the button is now disabled
