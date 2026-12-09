@@ -6,3 +6,6 @@ dist/
 .DS_Store
 *.log
 .claude/
+
+# Personal API keys for the browser app (see client/scripts/config.local.example.js)
+client/scripts/config.local.js

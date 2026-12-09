@@ -14,6 +14,17 @@ import {
   emptyPreferences,
 } from "./dietary.js";
 import { scaleQuantity, formatAmount } from "./utils/servings.js";
+import { normalizeBarcode, nameWithBrand } from "./utils/barcode.js";
+import {
+  caloriesFor,
+  toUsUnit,
+  SERVING_UNITS,
+  scanUnitOptions,
+  convertAmount,
+} from "./utils/units.js";
+import { estimateExpiry, describeDays, PLACE_LABELS } from "./utils/shelfLife.js";
+import { lookupBarcode, productPageUrl } from "./services/foodLookupService.js";
+import { cameraAvailable, scanBarcode } from "./services/barcodeScanner.js";
 const foodEmojis = {
   avocado: "🥑",
   "baby spinach": "🥬",
@@ -884,6 +895,8 @@ function focusPageHeading() {
 function openAddDialog(storageId) {
   editingItemId = null;
   $("#ingredient-form").reset();
+  resetBarcode();
+  $("#serving-unit").value = "oz";
   $('[name="calories"]').classList.remove("is-estimated");
   $('[name="servingSize"]').classList.remove("is-estimated");
   if (storageId) $("#food-storage").value = storageId;
@@ -938,10 +951,14 @@ function openEditDialog(id) {
   $("#food-storage").value = storageLocation(item);
   $('[name="quantity"]').value = item.quantity;
   $('[name="servingSize"]').value = item.servingSize ?? "";
+  // Items saved before units were added are in grams.
+  $("#serving-unit").value = SERVING_UNITS[item.servingUnit] ? item.servingUnit : "g";
   $('[name="servingSize"]').classList.remove("is-estimated");
   $('[name="calories"]').value = item.calories ?? "";
   $('[name="calories"]').classList.remove("is-estimated");
   $('[name="expiryDate"]').value = item.expiryDate ?? "";
+  resetBarcode();
+  $("#barcode-input").value = item.barcode ?? "";
   $("#ingredient-submit").textContent = "Save changes";
   $("#form-error").textContent = "";
   $("#ingredient-dialog").showModal();
@@ -1295,7 +1312,9 @@ if(editingItemId) {
   item.quantity = Number(form.get("quantity"));
   item.calories = optionalNumber(form.get("calories"));
   item.servingSize = optionalNumber(form.get("servingSize"));
+  item.servingUnit = form.get("servingUnit");
   item.expiryDate = expiryDate;
+  item.barcode = normalizeBarcode(form.get("barcode")) ?? item.barcode ?? null;
 
   editingItemId = null;
   saveInventory();
@@ -1324,8 +1343,10 @@ if(editingItemId) {
       quantity: Number(form.get("quantity")),
       calories: optionalNumber(form.get("calories")),
       servingSize: optionalNumber(form.get("servingSize")),
+      servingUnit: form.get("servingUnit"),
       unit: "qty",
       expiryDate,
+      barcode: normalizeBarcode(form.get("barcode")),
     });
   saveInventory();
   const addedId =
@@ -1381,6 +1402,7 @@ $("#import-json").addEventListener("change", async (event) => {
       quantity: Number(item.quantity),
       calories: Number(item.calories),
       servingSize: Number(item.servingSize),
+      servingUnit: SERVING_UNITS[item.servingUnit] ? item.servingUnit : "g",
       unit: String(item.unit || "qty"),
       expiryDate: isISODate(item.expiryDate) ? item.expiryDate : null,
     }));
@@ -1414,29 +1436,398 @@ $("#food-suggestions").innerHTML = [
 $("#food-name").addEventListener("input", (event) => {
   $("#food-category").value = inventoryCategory(event.target.value);
   $("#food-storage").value = storageLocation(event.target.value);
+  // A guess from the name; the expiry estimate may correct it.
+  $("#food-storage").dataset.autofill = "true";
   // Prefill a calorie/serving-size guess for a recognized name, but only
   // into fields the user hasn't already touched themselves.
   const guess = guessNutrition(event.target.value);
-  if (guess) {
+  if (guess && !nutritionSource) {
     const caloriesField = $('[name="calories"]');
     const servingField = $('[name="servingSize"]');
     if (!caloriesField.value) {
       caloriesField.value = guess.calories;
       caloriesField.classList.add("is-estimated");
+      caloriesField.dataset.autofill = "true";
     }
     if (!servingField.value) {
-      servingField.value = guess.servingSize;
+      const serving = toUsUnit(guess.servingSize, "g");
+      servingField.value = serving.amount;
+      $("#serving-unit").value = serving.unit;
       servingField.classList.add("is-estimated");
     }
   }
+  updateExpiryEstimate();
 });
 // Once the user types into an auto-filled field themselves, it's their
 // number now, not a guess — drop the "estimated" styling.
 ["calories", "servingSize"].forEach((field) => {
   $(`[name="${field}"]`).addEventListener("input", (event) => {
     event.target.classList.remove("is-estimated");
+    delete event.target.dataset.autofill;
   });
 });
+// --- Barcode lookup in the add-ingredient form ------------------------------
+// Type the number (or use a USB scanner, which types it and presses Enter) or
+// scan with the camera; the product is looked up in Open Food Facts and the
+// name, food type, storage and calories are filled in.
+let barcodeLookupController = null;
+let barcodeScanController = null;
+// Nutrition from the last barcode lookup: calories per 100 g/ml and the
+// package's own serving. Changing the serving size or unit then works out
+// the calories again (unless the user typed their own calories).
+let nutritionSource = null;
+// Serving-size units: the full list when typing an ingredient in; after a
+// scan only two (oz/g for solids, the label's measure/ml for liquids) and
+// switching between them converts the amount instead of changing the serving.
+const ALL_SERVING_UNITS = $("#serving-unit").innerHTML;
+let scanUnits = null;
+let shownServingUnit = $("#serving-unit").value;
+
+// Without `selected`, keeps the current unit if it's still in the list.
+function setServingUnits(units, selected) {
+  const select = $("#serving-unit");
+  const current = select.value;
+  scanUnits = units;
+  if (units)
+    select.innerHTML = units
+      .map((unit) => `<option value="${unit}">${SERVING_UNITS[unit].label}</option>`)
+      .join("");
+  else select.innerHTML = ALL_SERVING_UNITS;
+  const wanted = selected ?? current;
+  if ([...select.options].some((option) => option.value === wanted)) select.value = wanted;
+  shownServingUnit = select.value;
+}
+// The product category from the last lookup (e.g. "Soda"), used to match
+// the food for the expiry estimate.
+let lookupCategoryText = "";
+
+// `sources`: links credited after the message, e.g. [["Open Food Facts", url]].
+function setBarcodeStatus(message, { tone = "", sources = [] } = {}) {
+  const status = $("#barcode-status");
+  status.className = `barcode-status${tone ? ` barcode-status--${tone}` : ""}`;
+  status.textContent = message;
+  if (sources.length) {
+    status.append(" Info from ");
+    sources.forEach(([label, href], index) => {
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.target = "_blank";
+      anchor.rel = "noopener";
+      anchor.textContent = label;
+      if (index) status.append(" and ");
+      status.append(anchor);
+    });
+    status.append(".");
+  }
+}
+
+function stopBarcodeScan() {
+  barcodeScanController?.abort();
+  barcodeScanController = null;
+  $("#barcode-camera").hidden = true;
+}
+
+function resetBarcode() {
+  barcodeLookupController?.abort();
+  barcodeLookupController = null;
+  stopBarcodeScan();
+  setBarcodeStatus("");
+  $("#barcode-lookup").disabled = false;
+  nutritionSource = null;
+  lookupCategoryText = "";
+  setServingUnits(null);
+  delete $('[name="calories"]').dataset.autofill;
+  delete $('[name="expiryDate"]').dataset.autofill;
+  delete $("#food-storage").dataset.autofill;
+  $('[name="expiryDate"]').classList.remove("is-estimated");
+  $("#expiry-hint").textContent = "";
+}
+
+// Fills the form from a looked-up product and returns the message to show.
+function fillFromProduct({
+  name,
+  brand,
+  category,
+  categoryText,
+  calories,
+  serving,
+  servingLabel,
+  per100,
+}) {
+  lookupCategoryText = categoryText || "";
+  name = nameWithBrand(name, brand);
+  $("#food-name").value = name;
+  // Guess the type from the name only when the databases gave no categories
+  // at all; "Doritos Nacho Cheese" isn't dairy.
+  $("#food-category").value =
+    category === "Other" && !categoryText ? inventoryCategory(name) : category;
+  $("#food-storage").value = storageLocation({ name, category: $("#food-category").value });
+  $("#food-storage").dataset.autofill = "true";
+  const caloriesField = $('[name="calories"]');
+  const servingField = $('[name="servingSize"]');
+  caloriesField.value = calories ?? "";
+  const { units, serving: shown } = scanUnitOptions(serving, per100?.unit ?? "g");
+  setServingUnits(units, shown?.unit ?? units[0]);
+  servingField.value = shown?.amount ?? "";
+  // These come from the package label, so they aren't guesses.
+  caloriesField.classList.remove("is-estimated");
+  servingField.classList.remove("is-estimated");
+  caloriesField.dataset.autofill = "true";
+  // Calories per 100 g/ml for recalculating; worked out from the serving
+  // when the database only gave calories per serving.
+  const per100Exact =
+    per100?.exact ??
+    (calories !== null && serving?.baseAmount ? (calories * 100) / serving.baseAmount : null);
+  nutritionSource = per100Exact === null ? null : { per100: per100Exact, serving };
+  const found = `Found ${name}.`;
+  if (calories !== null) {
+    const label = servingLabel || `${serving.amount} ${serving.unit}`;
+    return { message: `${found} Calories are for one serving: ${label}.`, tone: "success" };
+  }
+  if (per100)
+    return {
+      message: `${found} The database doesn't list a serving size, only ${per100.calories} calories per 100 ${per100.unit}. Enter the serving size from the package and the calories will be worked out.`,
+      tone: "note",
+    };
+  return {
+    message: `${found} The database has no calorie info for it. Check the package label.`,
+    tone: "note",
+  };
+}
+
+async function lookUpBarcode(rawValue) {
+  const input = $("#barcode-input");
+  const barcode = normalizeBarcode(rawValue ?? input.value);
+  if (!barcode) {
+    setBarcodeStatus(
+      "That doesn't look like a grocery barcode. Check the numbers under the bars (8, 12 or 13 digits).",
+      { tone: "error" },
+    );
+    input.focus();
+    return;
+  }
+  input.value = barcode;
+  barcodeLookupController?.abort();
+  const controller = new AbortController();
+  barcodeLookupController = controller;
+  $("#barcode-lookup").disabled = true;
+  setBarcodeStatus("Looking up…");
+  try {
+    const result = await lookupBarcode(barcode, { signal: controller.signal });
+    if (result.status === "found") {
+      const { message, tone } = fillFromProduct(result.ingredient);
+      const sources = [];
+      if (result.ingredient.sources.includes("off"))
+        sources.push(["Open Food Facts", productPageUrl(barcode)]);
+      if (result.ingredient.sources.includes("usda"))
+        sources.push(["USDA FoodData Central", "https://fdc.nal.usda.gov/"]);
+      setBarcodeStatus(message, { tone, sources });
+      updateExpiryEstimate();
+      $("#food-name").focus();
+    } else {
+      nutritionSource = null;
+      setServingUnits(null); // typing it in: all units again
+      setBarcodeStatus(
+        "We couldn't find that product. You can type in the details yourself.",
+        { tone: "error" },
+      );
+      $("#food-name").focus();
+    }
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    setBarcodeStatus(
+      "Couldn't reach the food database. Check your internet connection and try again.",
+      { tone: "error" },
+    );
+  } finally {
+    if (barcodeLookupController === controller) {
+      barcodeLookupController = null;
+      $("#barcode-lookup").disabled = false;
+    }
+  }
+}
+
+// --- Expiry estimate -----------------------------------------------------------
+// Fills the expiry date from the USDA FoodKeeper storage times
+// (data/shelf-life.json) based on the food's name and where it's stored.
+// Only fills an empty date or one it filled itself; a date the user typed
+// (or the one already saved on an item) is never replaced.
+let shelfLifePromise = null;
+function loadShelfLife() {
+  shelfLifePromise ??= fetch("./data/shelf-life.json")
+    .then((response) => response.json())
+    .then((data) => data.foods)
+    .catch(() => {
+      shelfLifePromise = null; // try again next time
+      return [];
+    });
+  return shelfLifePromise;
+}
+
+function foodLabel(food) {
+  return food.subtitle ? `${food.name} (${food.subtitle})` : food.name;
+}
+
+async function updateExpiryEstimate() {
+  const name = $("#food-name").value.trim();
+  const field = $('[name="expiryDate"]');
+  const hint = $("#expiry-hint");
+  const ours = !field.value || field.dataset.autofill === "true";
+  const clearOurs = () => {
+    if (field.dataset.autofill === "true") field.value = "";
+    delete field.dataset.autofill;
+    field.classList.remove("is-estimated");
+  };
+  if (!name) {
+    clearOurs();
+    hint.textContent = "";
+    return;
+  }
+  const foods = await loadShelfLife();
+  if ($("#food-name").value.trim() !== name) return; // typed on meanwhile
+  const storageField = $("#food-storage");
+  const storageGuessed = storageField.dataset.autofill === "true";
+  const result = estimateExpiry(foods, {
+    name,
+    hint: lookupCategoryText,
+    category: $("#food-category").value,
+    // A storage the form guessed counts as "Other", so the estimate can pick
+    // where the food really keeps best. One the user chose is kept.
+    storage: storageGuessed ? "other" : storageField.value,
+  });
+  // Fresh fruit and veg the name guess didn't recognise ("Mango") -> Produce.
+  if (result?.food?.category === "Produce" && $("#food-category").value === "Other")
+    $("#food-category").value = "Produce";
+  if (!result) {
+    if (ours) clearOurs();
+    hint.textContent = "";
+    return;
+  }
+  const label = result.food ? foodLabel(result.food) : "this product";
+  const where = PLACE_LABELS[result.place];
+  if (result.status === "estimated") {
+    if (ours) {
+      field.value = result.expiryDate;
+      field.dataset.autofill = "true";
+      field.classList.add("is-estimated");
+      // Storage was "Other" or a guess: switch it to where the estimate assumes.
+      if (storageGuessed || storageField.value === "other") storageField.value = result.place;
+    }
+    hint.textContent = `${ours ? "Estimated: " : ""}${label} keeps ${describeDays(result.days)} ${where} (USDA FoodKeeper). If the package has a date, use that instead.`;
+    return;
+  }
+  if (ours) clearOurs();
+  if (result.status === "package")
+    hint.textContent = `For ${label}, use the date on the package (USDA FoodKeeper).`;
+  else if (result.status === "indefinite")
+    hint.textContent = `${label} keeps indefinitely ${where} (USDA FoodKeeper).`;
+  else if (result.status === "wrong-place") {
+    const better = result.better
+      .map((b) => `${describeDays(b.days)} ${PLACE_LABELS[b.place]}`)
+      .join(" or ");
+    hint.textContent = `USDA FoodKeeper doesn't recommend keeping ${label} ${where}.${better ? ` It keeps ${better}.` : ""}`;
+  } else
+    hint.textContent = !result.food
+      ? "Use the date on the package."
+      : result.food.category === "Produce"
+        ? `USDA FoodKeeper has no storage time for ${label}.`
+        : `No storage time for ${label}. Use the date on the package.`;
+}
+
+$("#food-storage").addEventListener("change", (event) => {
+  delete event.target.dataset.autofill; // the user's choice now
+  updateExpiryEstimate();
+});
+$("#food-category").addEventListener("change", updateExpiryEstimate);
+$('[name="expiryDate"]').addEventListener("input", (event) => {
+  delete event.target.dataset.autofill;
+  event.target.classList.remove("is-estimated");
+});
+
+// Serving size or unit changed after a lookup -> work out calories for the
+// new serving, unless the user has typed their own calories.
+function recalculateCalories() {
+  const caloriesField = $('[name="calories"]');
+  if (!nutritionSource) return;
+  if (caloriesField.value && caloriesField.dataset.autofill !== "true") return;
+  const calories = caloriesFor(
+    $('[name="servingSize"]').value,
+    $("#serving-unit").value,
+    nutritionSource.per100,
+    nutritionSource.serving,
+  );
+  caloriesField.value = calories ?? "";
+  caloriesField.classList.toggle("is-estimated", calories !== null);
+  caloriesField.dataset.autofill = "true";
+}
+$('[name="servingSize"]').addEventListener("input", recalculateCalories);
+$("#serving-unit").addEventListener("change", (event) => {
+  const servingField = $('[name="servingSize"]');
+  if (scanUnits && servingField.value) {
+    // After a scan: same serving, different unit (1 tbsp -> 15 ml).
+    const converted = convertAmount(
+      servingField.value,
+      shownServingUnit,
+      event.target.value,
+      nutritionSource?.serving,
+    );
+    if (converted !== null) servingField.value = converted;
+  } else recalculateCalories();
+  shownServingUnit = event.target.value;
+});
+
+$("#barcode-lookup").addEventListener("click", () => lookUpBarcode());
+// Enter in the barcode box looks it up instead of submitting the form.
+$("#barcode-input").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  lookUpBarcode();
+});
+
+$("#barcode-scan").hidden = !cameraAvailable;
+$("#barcode-scan").addEventListener("click", async () => {
+  stopBarcodeScan();
+  const controller = new AbortController();
+  barcodeScanController = controller;
+  $("#barcode-camera").hidden = false;
+  setBarcodeStatus("Starting the camera…");
+  try {
+    const video = $("#barcode-video");
+    const scanning = scanBarcode(video, { signal: controller.signal });
+    video.addEventListener("playing", () => setBarcodeStatus(""), { once: true });
+    const code = await scanning;
+    stopBarcodeScan();
+    $("#barcode-scan").focus();
+    await lookUpBarcode(code);
+  } catch (error) {
+    if (error.name === "AbortError") {
+      // Stopped by the user or by closing the form. If a new scan replaced
+      // this one, leave its status alone.
+      if (!barcodeScanController) setBarcodeStatus("");
+      return;
+    }
+    if (barcodeScanController === controller) stopBarcodeScan();
+    if (error.name === "NotAllowedError") {
+      setBarcodeStatus(
+        "Camera access was blocked. Allow the camera in your browser, or type the barcode instead.",
+        { tone: "error" },
+      );
+    } else if (error.name === "NotFoundError") {
+      setBarcodeStatus("No camera found. Type the barcode instead.", { tone: "error" });
+    } else {
+      setBarcodeStatus("The scanner couldn't start. Type the barcode instead.", {
+        tone: "error",
+      });
+    }
+  }
+});
+$("#barcode-cancel").addEventListener("click", () => {
+  stopBarcodeScan();
+  $("#barcode-scan").focus();
+});
+// Closing the form (Cancel, ×, Escape or saving) turns the camera off.
+$("#ingredient-dialog").addEventListener("close", resetBarcode);
+
 // The native number-input spinner is too small to tap reliably, so the
 // quantity field gets its own +/- buttons instead.
 document.querySelectorAll(".qty-step").forEach((button) => {

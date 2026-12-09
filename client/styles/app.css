@@ -4130,3 +4130,107 @@ body.sidebar-collapsed .sidebar-theme-toggle {
   font-weight: 700;
   color: var(--ink);
 }
+
+/* --- Barcode lookup in the add-ingredient form -------------------------- */
+
+.barcode-field {
+  margin-bottom: 14px;
+}
+
+.barcode-field [hidden] {
+  display: none !important;
+}
+
+.barcode-row {
+  display: flex;
+  gap: 8px;
+}
+
+.barcode-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.barcode-row .button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.barcode-camera {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.barcode-camera video {
+  width: 100%;
+  max-height: 240px;
+  border-radius: 10px;
+  background: #000;
+  object-fit: cover;
+}
+
+.barcode-camera p {
+  margin: 0;
+}
+
+.barcode-status {
+  min-height: 1.2em;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.barcode-status:empty {
+  display: none;
+}
+
+.barcode-status--success {
+  color: var(--green);
+}
+
+.barcode-status--note {
+  color: var(--ink);
+}
+
+.barcode-status--error {
+  color: var(--danger, #c2410c);
+}
+
+.barcode-status a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/* --- Serving size + unit ------------------------------------------------ */
+
+.serving-row {
+  display: flex;
+  gap: 6px;
+}
+
+.serving-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.field .serving-row select {
+  flex: none;
+  width: 5.5em;
+}
+
+/* --- Expiry estimate hint ------------------------------------------------ */
+
+.field-hint {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.field-hint:empty {
+  display: none;
+}
