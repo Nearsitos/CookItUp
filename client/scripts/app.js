@@ -19,6 +19,7 @@ import { createRecipeStore } from "./recipeStore.js";
 import { categoryOptions, filterRecipes } from "./recipeFiltering.js";
 import { scaleQuantity, formatAmount } from "./utils/servings.js";
 import { getRecipeSubstitutions, suggestRecipes } from "./services/recipesService.js";
+import { createScreenWakeLock } from "./utils/wakeLock.js";
 const foodEmojis = {
   avocado: "🥑",
   "baby spinach": "🥬",
@@ -1630,6 +1631,10 @@ function openEditDialog(id) {
 // The recipe open in the dialog and how many servings it's being shown for.
 // Only recipes with ingredient amounts (the imported ones) can be rescaled.
 let servingsView = null;
+let currentRecipe = null;
+
+// Keeps the screen on automatically while a recipe is open.
+const screenWakeLock = createScreenWakeLock();
 const MAX_SERVINGS = 24;
 
 function canScale(recipe) {
@@ -1665,6 +1670,7 @@ function openRecipe(id) {
   state.aiSubstitutionStatus = "idle";
   state.aiSubstitutionError = "";
   state.aiSubstitutions = [];
+  currentRecipe = recipe;
   const scalable = canScale(recipe);
   servingsView = scalable ? { recipe, count: Number(recipe.servings) } : null;
   const { hits, missing } = recipeMatch(recipe);
@@ -1733,6 +1739,9 @@ function openRecipe(id) {
           <span class="servings-total" id="servings-total"></span>
         </div>`
     : "";
+  const recipeActions = `<div class="recipe-actions">
+      <button type="button" class="button secondary recipe-action" data-action="print-recipe"><span aria-hidden="true">🖨</span> Print recipe</button>
+    </div>`;
   $("#recipe-detail").innerHTML =
     `<button class="icon-button close-detail" aria-label="Close recipe">×</button>
       <div class="recipe-visual">
@@ -1756,6 +1765,7 @@ function openRecipe(id) {
             </button>
           </div>
           ${servingsControl}
+          ${recipeActions}
         </header>
         <section class="recipe-section">
           <h3>Ingredients</h3>
@@ -1777,6 +1787,7 @@ function openRecipe(id) {
   updateServings();
   renderAISubstitutions();
   $("#recipe-dialog").showModal();
+  screenWakeLock.enable();
 }
 
 document.addEventListener("click", (event) => {
@@ -2333,6 +2344,53 @@ $("#recipe-dialog").addEventListener("click", (event) => {
 });
 $("#recipe-dialog").addEventListener("close", () => {
   servingsView = null;
+  currentRecipe = null;
+  screenWakeLock.disable();
+});
+
+// Print button in the recipe dialog.
+$("#recipe-dialog").addEventListener("click", (event) => {
+  if (event.target.closest('[data-action="print-recipe"]')) window.print();
+});
+
+// --- Printing a recipe ------------------------------------------------------
+// The open recipe is copied into #print-area just before printing (from the
+// Print button or Ctrl/Cmd+P), and the print stylesheet shows only that copy.
+// Copying keeps the amounts for the servings currently picked.
+function preparePrint() {
+  const area = $("#print-area");
+  if (!currentRecipe || !$("#recipe-dialog").open) {
+    document.body.classList.remove("printing-recipe");
+    area.replaceChildren();
+    return;
+  }
+  const content = $("#recipe-detail .recipe-content").cloneNode(true);
+  content
+    .querySelectorAll(".servings-control, .recipe-actions, .recipe-detail-actions, button")
+    .forEach((element) => element.remove());
+  // The Gemini swap panel: print only swaps that were already suggested.
+  const swaps = content.querySelector(".ai-substitution-panel");
+  if (swaps && !swaps.querySelector(".ai-substitution-results li")) swaps.remove();
+  else swaps?.querySelectorAll(":scope > p").forEach((element) => element.remove());
+  const servings = servingsView?.count ?? Number(currentRecipe.servings || 0);
+  const meta = document.createElement("p");
+  meta.className = "print-meta";
+  meta.textContent = [
+    currentRecipe.time && `${currentRecipe.time} minutes`,
+    servings && `${servings} ${servings === 1 ? "serving" : "servings"}`,
+    currentRecipe.calories &&
+      `${formatNumber(Math.round(currentRecipe.calories))} kcal per serving`,
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
+  content.querySelector(".recipe-summary h2")?.after(meta);
+  area.replaceChildren(content);
+  document.body.classList.add("printing-recipe");
+}
+window.addEventListener("beforeprint", preparePrint);
+window.addEventListener("afterprint", () => {
+  document.body.classList.remove("printing-recipe");
+  $("#print-area").replaceChildren();
 });
 
 const initialPage = location.hash.slice(1);

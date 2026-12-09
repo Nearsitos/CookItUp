@@ -4818,5 +4818,128 @@ body.sidebar-collapsed .sidebar-theme-toggle {
 @media (max-width: 700px) {
   .mealplan-week {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+/* --- Recipe actions (print) --------------------------------------------- */
+
+.recipe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.recipe-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* --- Printing a recipe --------------------------------------------------- */
+/* app.js copies the open recipe into #print-area before printing. */
+
+.print-area {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 15mm;
+  }
+
+  body.printing-recipe {
+    background: #fff !important;
+  }
+
+  body.printing-recipe::before,
+  body.printing-recipe::after,
+  body.printing-recipe > :not(#print-area) {
+    display: none !important;
+  }
+
+  body.printing-recipe #print-area {
+    display: block;
+    font:
+      11pt/1.45 "DM Sans",
+      Arial,
+      sans-serif;
+  }
+
+  #print-area *,
+  #print-area *::before,
+  #print-area *::after {
+    color: #000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  #print-area .recipe-content {
+    min-height: 0;
+    overflow: visible;
+    padding: 0;
+  }
+
+  #print-area .recipe-summary {
+    padding: 0 0 10pt;
+    border-bottom: 1px solid #999;
+  }
+
+  #print-area .eyebrow {
+    margin: 0 0 4pt;
+    font-size: 9pt;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  #print-area h2 {
+    margin: 0 0 4pt;
+    font-size: 20pt;
+  }
+
+  #print-area .print-meta {
+    margin: 0 0 6pt;
+    font-weight: 700;
+  }
+
+  #print-area h3 {
+    margin: 14pt 0 6pt;
+    font-size: 13pt;
+    break-after: avoid;
+  }
+
+  #print-area .detail-ingredients {
+    columns: 2;
+    column-gap: 20pt;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  #print-area .detail-steps {
+    margin: 0;
+    padding-left: 18pt;
+  }
+
+  #print-area ul,
+  #print-area ol,
+  #print-area li {
+    border: 0 !important;
+  }
+
+  #print-area li {
+    margin-bottom: 4pt;
+    padding: 0;
+    break-inside: avoid;
+  }
+
+  #print-area .detail-steps li {
+    margin-bottom: 7pt;
+  }
+
+  #print-area .ingredient-flag {
+    margin-left: 4pt;
+    padding: 0 3pt;
+    border: 1px solid #000;
+    border-radius: 3pt;
+    font-size: 8.5pt;
   }
 }
