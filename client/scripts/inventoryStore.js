@@ -12,6 +12,7 @@ const UI_CATEGORIES = new Set([
   "Meats & Protein", "Greens", "Grains", "Dairy", "Produce", "Seasonings", "Other",
 ]);
 const STORAGE_LOCATIONS = new Set(["fridge", "freezer", "pantry", "seasonings", "other"]);
+const SERVING_UNITS = new Set(["oz", "fl oz", "cup", "tbsp", "tsp", "g", "ml"]);
 
 function storageRead(storage, key) {
   try {
@@ -52,6 +53,10 @@ function safeMetadata(value) {
   if (STORAGE_LOCATIONS.has(value.storage)) metadata.storage = value.storage;
   if (value.expiryDate === null || isISODate(value.expiryDate)) {
     metadata.expiryDate = value.expiryDate;
+  }
+  if (SERVING_UNITS.has(value.servingUnit)) metadata.servingUnit = value.servingUnit;
+  if (value.barcode === null || /^\d{8,14}$/.test(String(value.barcode))) {
+    metadata.barcode = value.barcode;
   }
   return metadata;
 }
@@ -110,7 +115,7 @@ export function createInventoryStore({
     }
     for (const item of store.items) {
       const metadata = {};
-      for (const field of ["category", "storage", "expiryDate"]) {
+      for (const field of ["category", "storage", "expiryDate", "servingUnit", "barcode"]) {
         if (Object.hasOwn(item, field)) metadata[field] = item[field];
       }
       saved[String(item.id)] = metadata;
