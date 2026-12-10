@@ -238,6 +238,7 @@ describe("amounts written after the name", () => {
     expect(read("Heavy cream - 2 cups")).toEqual(["Heavy cream", 2, "cup"]);
     expect(read("Butter: 3 tbsp")).toEqual(["Butter", 3, "tbsp"]);
     expect(read("Heavy cream 2 cups")).toEqual(["Heavy cream", 2, "cup"]);
+    expect(read("1 head roasted garlic")).toEqual(["Roasted garlic", 1, "head"]);
   });
 
   it("reads a whole number with a fraction sign", () => {

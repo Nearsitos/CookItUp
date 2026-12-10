@@ -95,18 +95,64 @@ const PLAYFUL_NAMES = [
 ];
 
 // Swaps playful ingredient names in a caption for the usual ones.
+// Keeps the writer's capitals ("Parm" -> "Parmesan", "PARM" -> "PARMESAN").
 export function standardNames(text) {
-  return PLAYFUL_NAMES.reduce((result, [pattern, name]) => result.replace(pattern, name), String(text ?? ''));
+  return PLAYFUL_NAMES.reduce(
+    (result, [pattern, name]) =>
+      result.replace(pattern, (match, ...groups) => {
+        const replaced = name.replace(/\$(\d)/g, (_, n) => groups[Number(n) - 1] ?? '');
+        // Whole words in capitals stay in capitals ("PARM" -> "PARMESAN"); a
+        // short form ("EVOO", "S&P") becomes ordinary words.
+        const words = (value) => value.trim().split(/\s+/).length;
+        if (match === match.toUpperCase() && /[A-Z]{2}/.test(match) && words(match) === words(replaced) && !/&/.test(match)) {
+          return replaced.toUpperCase();
+        }
+        return /^[A-Z]/.test(match) ? replaced.charAt(0).toUpperCase() + replaced.slice(1) : replaced;
+      }),
+    String(text ?? ''),
+  );
 }
 
 // --- Caption -> recipe ---------------------------------------------------------
 const FRACTION = '¼½¾⅓⅔⅛';
 const QTY = `(?:\\d+(?:[.,]\\d+)?(?:\\s*\\/\\s*\\d+)?|[${FRACTION}])`;
-const UNIT_WORDS = 'cups?|c|tbsps?|tablespoons?|tbs|tsps?|teaspoons?|oz|ounces?|lbs?|pounds?|g|grams?|kg|ml|l|liters?|cloves?|cans?|slices?|sticks?|pinch(?:es)?|dash(?:es)?|bunch(?:es)?|packages?|pkgs?|heads?|pieces?|large|medium|small';
+const UNIT_WORDS = 'sprigs?|cups?|c|tbsps?|tablespoons?|tbs|tsps?|teaspoons?|oz|ounces?|lbs?|pounds?|g|grams?|kg|ml|l|liters?|cloves?|cans?|slices?|sticks?|pinch(?:es)?|dash(?:es)?|bunch(?:es)?|packages?|pkgs?|heads?|pieces?|large|medium|small';
 const EMOJI = /\p{Extended_Pictographic}|️|‍/gu;
 
 const SECTION_HEADER = /(?:^|\s)(?:for (?:the )?[^:.!?]{1,40}|ingredients?|you(?:'|’)ll need|what you need|sauce|marinade|dressing|topping|garnish|seasoning)\s*:\s*/gi;
-const STEP_HEADER = /\b(?:instructions?|directions?|method|steps?|how to make(?: it)?)\s*:/i;
+// Where the steps start. Three ways captions write it:
+// "Steps:" / "method:" (any capitals, with a colon), "DIRECTIONS" (all
+// capitals), or "Directions" followed by a list, an emoji or a line break.
+const STEP_WORDS = 'instructions?|directions?|method|steps?|preparation|how to make(?: it)?';
+const STEP_HEADERS = [
+  new RegExp(`\\b(?:${STEP_WORDS})\\s*:`, 'i'),
+  /\b(?:INSTRUCTIONS?|DIRECTIONS?|METHOD|STEPS|PREPARATION|HOW TO MAKE(?: IT)?)\b(?!\s*\d)/,
+  /\b(?:Instructions?|Directions?|Method|Steps|Preparation)\b(?=\s*(?:[-–•▪*+➡→]|\p{Extended_Pictographic}|\s{2}|(?:step\s*)?1[.):]))/u,
+];
+function findStepHeader(text, allCaps) {
+  const headers = allCaps ? [new RegExp(STEP_HEADERS[0].source.replace('\\s*:', '\\b'), 'i')] : STEP_HEADERS;
+  let best = null;
+  for (const pattern of headers) {
+    const match = text.match(pattern);
+    if (match && (!best || match.index < best.index)) best = { index: match.index, length: match[0].length };
+  }
+  return best;
+}
+
+// A word in capitals, for section titles like "SEASONED FLOUR".
+const CAPS_WORD = "[A-Z&][A-Z&'’]*";
+const CAPS_RUN = new RegExp(`(^|\\s)((?:${CAPS_WORD}\\s+)*${CAPS_WORD})(?=\\s*(?:[-–•▪*+]\\s|:|$))`, 'g');
+
+// Removes section titles written in capitals ("CHICKEN MARINADE", "SAUCE")
+// that sit right before a list. Short single words ("BBQ") stay, and nothing
+// is removed when the whole caption is in capitals.
+function dropCapsTitles(text, allCaps) {
+  if (allCaps) return text;
+  return text.replace(CAPS_RUN, (match, space, run) => {
+    const words = run.split(/\s+/);
+    return words.length >= 2 || words[0].length >= 5 ? `${space}  ` : match;
+  });
+}
 
 function clean(text) {
   return text.replace(EMOJI, ' ').replace(/\s+/g, ' ').trim();
@@ -178,7 +224,7 @@ function splitRunOn(text) {
 function ingredientItems(section) {
   // Bullets ("- ", "-3 tbsp", "•") or the double spaces left where the
   // caption had line breaks.
-  const bulletOrBreak = /\s+[-–•▪*]\s*|\s{2,}|^[-–•▪*]\s*/g;
+  const bulletOrBreak = /\s+[-–•▪*+]\s*|\s{2,}|^[-–•▪*+]\s*/g;
   return splitOutsideBrackets(section, bulletOrBreak)
     .flatMap((item) => {
       // "Seasoning: 1 tbsp paprika, 1 tsp cumin" and "3 tbsp oil + 8 garlic cloves"
@@ -188,15 +234,33 @@ function ingredientItems(section) {
     })
     // A line break that became a single space: split where a new amount starts.
     .flatMap(splitRunOn)
-    .map((item) => moveTrailingAmount(item.replace(/^[-–•▪*~]\s*/, '').replace(/[.;,]$/, '').trim()))
+    .map((item) => moveTrailingAmount(item.replace(/^[-–•▪*+~]\s*/, '').replace(/[.;,:]$/, '').trim()))
     .filter((item) => item.length > 1 && /[a-z]/i.test(item) && !/:$/.test(item))
     .slice(0, 60)
     .map((item) => item.slice(0, 200));
 }
 
+// "MAKE THE SAUCE Roast garlic…" -> "Make the sauce: Roast garlic…"
+function stepTitle(step) {
+  const match = step.match(new RegExp(`^((?:${CAPS_WORD}\\s+)*${CAPS_WORD}):?\\s+(?=[A-Z][a-z])`));
+  if (!match || !/[A-Z]{2}/.test(match[1])) return step;
+  const title = match[1].toLowerCase();
+  return `${title.charAt(0).toUpperCase()}${title.slice(1)}: ${step.slice(match[0].length)}`;
+}
+
 function captionSteps(section) {
-  return splitOutsideBrackets(section, /\s+(?=(?:step\s*)?\d{1,2}[.)]\s)/gi)
-    .map((step) => step.replace(/^(?:step\s*)?\d{1,2}[.)]\s*/i, '').trim())
+  // The number ("1.", "2)", "+ STEP 3:") is the separator, and is dropped.
+  const numbered = /(?:^|\s+)(?:[-–•▪*+]\s*)?(?:step\s*)?\d{1,2}[.):]\s+/gi;
+  let parts = splitOutsideBrackets(section, numbered);
+  // No numbers: steps written as a bulleted list.
+  if (parts.length < 2) parts = splitOutsideBrackets(section, /(?:^|\s+)[-–•▪*+]\s+|\s{2,}/g);
+  // One block of several sentences: one step per sentence.
+  if (parts.length === 1 && (parts[0].match(/[.!?](?:\s|$)/g) || []).length >= 3) {
+    parts = parts[0].split(/(?<=[.!?])\s+(?=[A-Z])/);
+  }
+  return parts
+    .map((step) => step.replace(/^[-–•▪*+]\s*/, '').replace(/^(?:step\s*)?\d{1,2}[.):]\s*/i, '').trim())
+    .map(stepTitle)
     .filter((step) => step.length > 3)
     .slice(0, 40)
     .map((step) => step.slice(0, 600));
@@ -205,41 +269,55 @@ function captionSteps(section) {
 // The first phrase of the caption, without emoji or "here's how I make it".
 function captionTitle(intro) {
   const first = intro.split(/[!?…]|\.(?:\s|$)|\p{Extended_Pictographic}/u)[0] || '';
-  return clean(first.split(/,\s*(?:here|this|it|and)\b/i)[0]).slice(0, 120);
+  return clean(first.split(/,\s*(?:here|this|it|and)\b/i)[0]).replace(/\s+recipe$/i, '').slice(0, 120);
 }
 
 // caption -> { name, description, ingredientLines, steps }
 export function parseCaption(rawCaption) {
-  const caption = stripTags(String(rawCaption ?? '')).replace(EMOJI, (m) => (m === '️' || m === '‍' ? '' : ` ${m} `));
+  // A pasted caption keeps its line breaks; they separate items like the
+  // double spaces TikTok leaves.
+  const caption = stripTags(String(rawCaption ?? '').replace(/[ \t]*\r?\n\s*/g, '  ')).replace(EMOJI, (m) => (m === '️' || m === '‍' ? '' : ` ${m} `));
   if (!caption.trim()) return { name: '', description: '', ingredientLines: [], steps: [] };
 
   // Where the steps start: a "Steps:" style header, else the first "1." (a
   // list starting at 1).
-  let stepsAt = caption.search(STEP_HEADER);
-  if (stepsAt < 0) stepsAt = caption.search(/(?:^|\s)(?:step\s*)?1[.)]\s+[A-Za-z]/i);
+  const allCaps = caption === caption.toUpperCase();
+  const header = findStepHeader(caption, allCaps);
+  const stepsAt = header ? header.index : caption.search(/(?:^|\s)(?:[-–•▪*+]\s*)?(?:step\s*)?1[.):]\s+[A-Za-z]/i);
   const beforeSteps = stepsAt >= 0 ? caption.slice(0, stepsAt) : caption;
-  const stepText = stepsAt >= 0 ? caption.slice(stepsAt).replace(STEP_HEADER, ' ') : '';
+  const stepText = stepsAt >= 0 ? caption.slice(stepsAt + (header ? header.length : 0)) : '';
 
   // Where the ingredients start: a header, a bullet, or the first amount.
   const recipeMarker = beforeSteps.match(/\bhere(?:'|’)?s (?:the |my )?recipe\b[^\d¼½¾⅓⅔⅛]*/i);
   const candidates = [
     recipeMarker ? recipeMarker.index + recipeMarker[0].length : -1,
     beforeSteps.search(/\bingredients?\s*:/i),
+    allCaps ? -1 : beforeSteps.search(/\b(?:INGREDIENTS?|Ingredients?)\b/),
     beforeSteps.search(/(?:^|\s)for (?:the )?[^:.!?]{1,40}:/i),
-    beforeSteps.search(/(?:^|\s)[-•▪]\s*\S/),
+    beforeSteps.search(/(?:^|\s)[-•▪+]\s*\S/),
     beforeSteps.search(new RegExp(`(?:^|\\s)${QTY}\\s*(?:${UNIT_WORDS})\\b`, 'i')),
   ].filter((index) => index >= 0);
   const ingredientsAt = candidates.length ? Math.min(...candidates) : -1;
   const intro = ingredientsAt >= 0 ? beforeSteps.slice(0, ingredientsAt) : beforeSteps;
   let ingredientText = ingredientsAt >= 0 ? beforeSteps.slice(ingredientsAt) : '';
-  ingredientText = ingredientText.replace(SECTION_HEADER, '  ');
+  ingredientText = dropCapsTitles(
+    ingredientText.replace(SECTION_HEADER, '  ').replace(/^\s*ingredients?\b\s*:?/i, '  '),
+    allCaps,
+  );
 
   const name = captionTitle(intro.replace(/\bhere(?:'|’)?s the recipe\b.*$/i, ''));
-  const description = clean(intro.slice(intro.indexOf(name) + name.length).replace(/^[\s.,!…:-]+/, '').replace(/\bhere(?:'|’)?s the recipe\b.*$/i, '')).slice(0, 500);
+  const description = clean(intro.slice(intro.indexOf(name) + name.length).replace(/^[\s.,!…:-]+/, '').replace(/^recipe\b[\s.,!:-]*/i, '').replace(/\bhere(?:'|’)?s the recipe\b.*$/i, '')).slice(0, 500);
+  // A caption in all capitals reads better as ordinary text.
+  const tidy = (text) => {
+    if (!allCaps) return text;
+    const lower = text.toLowerCase();
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  };
   return {
-    name,
-    description,
-    ingredientLines: ingredientItems(ingredientText.replace(EMOJI, ' ')),
-    steps: captionSteps(clean(stepText)),
+    name: tidy(name),
+    description: tidy(description),
+    ingredientLines: ingredientItems(ingredientText.replace(EMOJI, ' ')).map(tidy),
+    // Emoji between steps ("➡️ Rinse ➡️ Boil") work as bullets.
+    steps: captionSteps(stepText.replace(EMOJI, (m) => (m === '\uFE0F' || m === '\u200D' ? '' : ' • ')).replace(/[ \t]{3,}/g, '  ').trim()).map(tidy),
   };
 }

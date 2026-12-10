@@ -18,6 +18,8 @@ const JOSE = "My wife’s husband is going to love these scalloped potatoes…..
 const ZEALAND = "Mac and Cheese is an absolute must on Thanksgiving, here’s how I make mine 🤤 Next video I’ll show you how to make some bangin cornbread stuffing as well  Ingredients: 1/3 cup Butter (5 1/2 ish tbsp)  1/3 cup flour  ~ 3-4 cups whole milk (adjust for your desired thickness)  1 tbsp garlic powder  2 tbsp smoked paprika  1/2 tbsp cayenne pepper 1/2 tsp ground ginger  1/2 cup heavy cream 2 tbsp Dijon mustard  Salt and pepper to taste  2 slices American Cheese  2 cups Mild-Medium Cheddar  1 cup Gruyère Cheese  1 cup Gouda  2 cups Mozzarella Cheese 2 pounds your pasta of choice  Chives to garnish  #macandcheese #cheese #thanksgiving #cheesy #recipe ";
 const SHAWARMA = "One-Pan Chicken Shawarma Rice Bowls 🔥 All the shawarma flavor, none of the extra steps… juicy spiced chicken, onion rice pilaf, refreshing salad and a creamy garlic sauce 🤌 For the Chicken: -1.5 lbs (680g) boneless, skinless chicken thighs -Seasoning: 1 tbsp paprika, 1 tbsp cumin, 1 tbsp onion powder, 2 tsp coriander, 1 tsp allspice, 2 tsp turmeric, 2 tsp pepper, 1 tsp salt -3 tbsp olive oil + 8 garlic cloves -½ lemon, juiced -2 tsp bouillon (I used the roasted chicken base from @Better Than Bouillon) For the Rice: -3 tbsp butter + 1 ½ cups yellow onion, diced -1 tbsp turmeric, 2 tsp paprika, 2 tsp garlic powder, 2 tsp pepper -1 ½ cups basmati rice -3 cups hot water  -3 tsp bouillon  For the Fresh Sumac Salad: -½ large red onion, thinly sliced -1 cup cherry tomatoes, quartered -1 cup cucumber, sliced then halved -1 tsp salt, 1 tsp black pepper & 2 tsp sumac -½ lemon, juiced For the Garlic Sauce: -¼ cup mayonnaise + ¼ cup plain Greek yogurt -2 to 3 garlic cloves + 1 tbsp fresh parsley -1 tsp salt + 1 tsp black pepper -½ lemon, juiced + 1 tbsp olive oil 1. In a bowl, combine the chicken with the spices, olive oil, garlic, lemon juice and bouillon. Mix well. Marinate for as long as your patience can handle. 2. Heat a large pan over medium-high heat and add a drizzle of olive oil. Sear the chicken 5 min per side. 3. Add the butter and onion, then the spices and rice. Toast 2 min. 4. Add water and bouillon, cover and cook 15 min. #shawarma #recipe";
 
+const MEATLICIOUS = "Crispy Garlic Parm Fried Chicken Recipe ⬇️ Extra crispy, juicy fried chicken tossed in my homemade roasted garlic Parmesan sauce.  INGREDIENTS CHICKEN MARINADE + Bone-in chicken pieces + Buttermilk + Salt + Paprika + Garlic powder + Onion powder + Black pepper + Mustard powder + Curry powder + Kimchi juice + Lemon juice + Fresh thyme + Fresh rosemary SEASONED FLOUR + All-purpose flour + Paprika + Onion powder + Garlic powder + Salt + Black pepper + Cayenne pepper + Mustard powder + Curry powder + Oil for frying GARLIC PARMESAN SAUCE + 1 head roasted garlic + ½ c Spicy Mayo + 2 tbsp grated Parmesan + 1 tbsp apple cider vinegar + 1 tsp lemon juice + 1 tsp sugar + ½ tsp salt + ¼ tsp crushed red pepper flakes + ¼ tsp dried oregano + ¼ tsp dried basil + ¼ tsp black pepper + 1 red Fresno chile, finely minced DIRECTIONS + STEP 1: MARINATE Combine all marinade ingredients, add chicken, and refrigerate overnight. + STEP 2: MAKE THE SAUCE Roast garlic until soft and golden. Squeeze out the cloves and mash into a paste. Mix with all remaining sauce ingredients and refrigerate for 20–30 minutes. + STEP 3: DREDGE Combine flour and seasonings. Remove chicken from buttermilk and thoroughly coat in seasoned flour. Let rest for 5–10 minutes. + STEP 4: FIRST FRY Fry chicken at 320°F for 8–9 minutes or longer depending on size. Cook to at least 165°F internally, then rest on a wire rack for 5 minutes. + STEP 5: SECOND FRY Increase oil temperature to 350°F and fry again for 2–3 minutes until extra crispy. Season lightly with salt immediately. + STEP 6: SAUCE & SERVE Coat the crispy fried chicken in garlic Parmesan sauce and serve with homemade spicy ranch. Enjoy! #friedchicken #garlicparmesan #crispychicken #chickenrecipes #comfortfood";
+
 const videoPage = (item) => `<html><head></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({
   __DEFAULT_SCOPE__: { 'webapp.video-detail': { itemInfo: { itemStruct: item } } },
 })}</script></body></html>`;
@@ -94,6 +96,42 @@ describe('parseCaption', () => {
     expect(recipe.ingredientLines).toHaveLength(17);
   });
 
+  it('reads "+" bullets, section titles in capitals and "STEP 1: TITLE" steps', () => {
+    const recipe = parseCaption(standardNames(MEATLICIOUS));
+    expect(recipe.name).toBe('Crispy Garlic Parmesan Fried Chicken');
+    expect(recipe.description).toMatch(/^Extra crispy, juicy fried chicken/);
+    expect(recipe.ingredientLines.slice(0, 3)).toEqual(['Bone-in chicken pieces', 'Buttermilk', 'Salt']);
+    expect(recipe.ingredientLines).toContain('All-purpose flour');
+    expect(recipe.ingredientLines).toContain('½ c Spicy Mayo');
+    expect(recipe.ingredientLines.at(-1)).toBe('1 red Fresno chile, finely minced');
+    expect(recipe.ingredientLines.join(' ')).not.toMatch(/[A-Z]{4}|DIRECTIONS|STEP/);
+    expect(recipe.steps).toHaveLength(6);
+    expect(recipe.steps[0]).toBe('Marinate: Combine all marinade ingredients, add chicken, and refrigerate overnight.');
+    expect(recipe.steps[5]).toMatch(/^Sauce & serve: Coat the crispy fried chicken/);
+  });
+
+  it('handles other common caption styles', () => {
+    const emoji = parseCaption('Garlic Butter Rice 🍚 so easy!! Ingredients ✅ 2 cups jasmine rice ✅ 3 tbsp butter ✅ salt to taste Directions ➡️ Rinse the rice ➡️ Melt butter ➡️ Add rice and water, simmer 15 min #rice');
+    expect(emoji).toMatchObject({
+      name: 'Garlic Butter Rice',
+      ingredientLines: ['2 cups jasmine rice', '3 tbsp butter', 'salt to taste'],
+      steps: ['Rinse the rice', 'Melt butter', 'Add rice and water, simmer 15 min'],
+    });
+    const shouting = parseCaption('EASY TACOS 🌮 INGREDIENTS: 1 LB GROUND BEEF, 1 PACKET TACO SEASONING, 8 TORTILLAS STEPS: 1. BROWN THE BEEF 2. FILL TORTILLAS');
+    expect(shouting).toMatchObject({
+      name: 'Easy tacos',
+      ingredientLines: ['1 lb ground beef', '1 packet taco seasoning', '8 tortillas'],
+      steps: ['Brown the beef', 'Fill tortillas'],
+    });
+    const method = parseCaption("Lemon pasta 🍋 You'll need: 200g spaghetti, 1 lemon, 2 tbsp butter. Method: Boil pasta. Toss with butter and lemon. Serve.");
+    expect(method.ingredientLines).toEqual(['200g spaghetti', '1 lemon', '2 tbsp butter']);
+    expect(method.steps).toEqual(['Boil pasta.', 'Toss with butter and lemon.', 'Serve.']);
+    const pasted = parseCaption('Pancakes!\nIngredients\n1 cup flour\n1 egg\nInstructions\n1) Whisk everything\n2) Cook on a hot pan');
+    expect(pasted).toMatchObject({ name: 'Pancakes', ingredientLines: ['1 cup flour', '1 egg'], steps: ['Whisk everything', 'Cook on a hot pan'] });
+    const dashes = parseCaption('Brownies - Ingredients: - 1/2 cup butter - 2 eggs Steps: - Melt butter - Bake at 350F for 25 min');
+    expect(dashes).toMatchObject({ ingredientLines: ['1/2 cup butter', '2 eggs'], steps: ['Melt butter', 'Bake at 350F for 25 min'] });
+  });
+
   it('returns nothing for a caption with no recipe', () => {
     expect(parseCaption('so good 😍 #food #fyp')).toMatchObject({ ingredientLines: [], steps: [] });
   });
@@ -102,12 +140,13 @@ describe('parseCaption', () => {
 describe('playful ingredient names', () => {
   it('uses the usual grocery names', () => {
     expect(standardNames('Chicken Chest (2), kosher ocean, S&P, EVOO, parm, mozz, sketti, Parmigiano Regiano, 5 Yukons potatoes, chix thighs, cow juice'))
-      .toBe('chicken breast (2), kosher salt, salt and pepper, extra virgin olive oil, parmesan, mozzarella, spaghetti, Parmigiano Reggiano, 5 Yukon gold potatoes, chicken thighs, milk');
+      .toBe('Chicken breast (2), kosher salt, Salt and pepper, Extra virgin olive oil, parmesan, mozzarella, spaghetti, Parmigiano Reggiano, 5 Yukon gold potatoes, chicken thighs, milk');
   });
 
   it('leaves ordinary words alone', () => {
     const text = 'parmesan-crusted Yukon gold potatoes, chicken breasts, sparmint, chestnut';
     expect(standardNames(text)).toBe(text);
+    expect(standardNames('Crispy Garlic Parm Chicken, PARM crust')).toBe('Crispy Garlic Parmesan Chicken, PARMESAN crust');
   });
 });
 
@@ -150,7 +189,7 @@ describe('importing a TikTok', () => {
     expect(fetched).toBe(false);
     expect(pasted.needsCaption).toBe(false);
     expect(pasted.recipe.name).toBe('Chicken Gnocchi Choke Me Soup');
-    expect(pasted.recipe.ingredientLines[0]).toBe('2 chicken breast');
+    expect(pasted.recipe.ingredientLines[0]).toBe('2 Chicken breast');
     expect(pasted.recipe.ingredientLines).toContain('2 cups grated Parmigiano Reggiano');
   });
 

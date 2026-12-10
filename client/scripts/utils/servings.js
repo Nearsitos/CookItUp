@@ -51,6 +51,8 @@ const PLURAL_UNITS = {
   pinch: "pinches",
   dash: "dashes",
   handful: "handfuls",
+  head: "heads",
+  sprig: "sprigs",
 };
 
 export function formatAmount(quantity, unit) {

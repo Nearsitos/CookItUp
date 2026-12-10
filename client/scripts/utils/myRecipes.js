@@ -44,6 +44,8 @@ const UNITS = [
   [/^(packages?|pkgs?)$/, "package"],
   [/^(bunch(?:es)?)$/, "bunch"],
   [/^(handfuls?)$/, "handful"],
+  [/^(heads?)$/, "head"],
+  [/^(sprigs?)$/, "sprig"],
 ];
 
 function parseNumber(text) {
