@@ -30,7 +30,7 @@ const UNITS = [
   [/^(teaspoons?|tsps?|t)$/, "tsp"],
   [/^(fl\.?\s*oz|fluid\s+ounces?)$/, "fl oz"],
   [/^(ounces?|oz)$/, "oz"],
-  [/^(pounds?|lbs?)$/, "lb"],
+  [/^(pounds?|lbs?|ibs)$/, "lb"], // "Ibs" is a common typo
   [/^(grams?|g|gr)$/, "g"],
   [/^(kilograms?|kgs?)$/, "kg"],
   [/^(millilit(?:er|re)s?|ml)$/, "ml"],
@@ -45,6 +45,9 @@ const UNITS = [
   [/^(bunch(?:es)?)$/, "bunch"],
   [/^(handfuls?)$/, "handful"],
   [/^(heads?)$/, "head"],
+  [/^(jars?)$/, "jar"],
+  [/^(box(?:es)?)$/, "box"],
+  [/^(bags?)$/, "bag"],
   [/^(sprigs?)$/, "sprig"],
 ];
 
@@ -67,7 +70,7 @@ const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const AMOUNT = new RegExp(
   "^((?:\\d+\\s+)?\\d+\\/\\d+|\\d+\\s+[¼½¾⅓⅔⅛]|\\d+[¼½¾⅓⅔⅛]|\\d+(?:[.,]\\d+)?|[¼½¾⅓⅔⅛])" + // 1 1/2, 1 ½, 1½, 1.5, ½
-    "(?:\\s*(?:-|–|to)\\s*(?:\\d+(?:[.,]\\d+)?|\\d+\\/\\d+))?\\s*", // a range: 2-3, 2 to 3
+    "(?:\\s*(?:-|–|to)\\s*(?:\\d+\\/\\d+|\\d+(?:[.,]\\d+)?))?\\s*", // a range: 2-3, 2 to 3, 1/3-1/4
 );
 
 // An amount at the start of some text: "1 ½ tbsp of paste" ->
@@ -88,7 +91,8 @@ function readAmount(text) {
       rest = rest.slice(unitWord[0].length).replace(/^of\s+/i, "");
     }
   }
-  return { quantity, unit, rest: rest.trim() };
+  // "1/2 a red onion" -> "red onion"
+  return { quantity, unit, rest: rest.trim().replace(/^(?:a|an)\s+(?=\S)/i, "") };
 }
 
 // An amount written after the name: "Garlic (5 cloves)", "Garlic - 5 cloves",

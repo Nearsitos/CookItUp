@@ -53,6 +53,9 @@ const PLURAL_UNITS = {
   handful: "handfuls",
   head: "heads",
   sprig: "sprigs",
+  jar: "jars",
+  box: "boxes",
+  bag: "bags",
 };
 
 export function formatAmount(quantity, unit) {

@@ -239,6 +239,10 @@ describe("amounts written after the name", () => {
     expect(read("Butter: 3 tbsp")).toEqual(["Butter", 3, "tbsp"]);
     expect(read("Heavy cream 2 cups")).toEqual(["Heavy cream", 2, "cup"]);
     expect(read("1 head roasted garlic")).toEqual(["Roasted garlic", 1, "head"]);
+    expect(read("1-2 Ibs skirt steak")).toEqual(["Skirt steak", 1, "lb"]);
+    expect(read("1 jar of chickpeas, rinsed")).toEqual(["Chickpeas", 1, "jar"]);
+    expect(read("1/2 a red onion sliced thin")).toEqual(["Red onion sliced thin", 0.5, null]);
+    expect(read("1/3-1/4 cup olive oil")).toEqual(["Olive oil", 1 / 3, "cup"]);
   });
 
   it("reads a whole number with a fraction sign", () => {
