@@ -18,7 +18,23 @@ import { createInventoryStore } from "./inventoryStore.js";
 import { createRecipeStore } from "./recipeStore.js";
 import { categoryOptions, filterRecipes } from "./recipeFiltering.js";
 import { scaleQuantity, formatAmount } from "./utils/servings.js";
-import { getRecipeSubstitutions, suggestRecipes } from "./services/recipesService.js";
+import {
+  getRecipeSubstitutions,
+  suggestRecipes,
+  importRecipeFromUrl,
+} from "./services/recipesService.js";
+import {
+  buildRecipe,
+  ingredientLines,
+  loadProfileRecipes,
+  saveProfileRecipes,
+  recipeFile,
+  readRecipeFile,
+  mergeRecipes,
+  findDuplicateRecipe,
+  isSafeImage,
+  LIMITS as MY_RECIPE_LIMITS,
+} from "./utils/myRecipes.js";
 import { createScreenWakeLock } from "./utils/wakeLock.js";
 import { normalizeBarcode, nameWithBrand } from "./utils/barcode.js";
 import {
@@ -346,6 +362,8 @@ async function loadData() {
   state.accounts = loadAccounts();
   state.activeAccountId = state.accounts[0].id;
   state.profile = { name: state.accounts[0].name, role: state.accounts[0].role };
+  state.myRecipes = loadMyRecipes();
+  refreshRecipeList();
   state.inventoryStatus = "loading";
   renderInventory();
   renderRecipes();
@@ -361,19 +379,21 @@ async function loadData() {
 async function loadRecipes({ renderDuringLoad = false } = {}) {
   state.recipesStatus = "loading";
   state.recipesError = "";
-  state.recipes = [];
+  state.baseRecipes = [];
+  refreshRecipeList();
   if (renderDuringLoad) {
     renderRecipes();
     renderDashboard();
   }
   try {
-    state.recipes = await recipeStore.load();
+    state.baseRecipes = await recipeStore.load();
   } catch {
     // The store retains the API error and deliberately leaves API data empty.
   }
   state.recipesStatus = recipeStore.state.status;
   state.recipesError = recipeStore.state.error;
-  state.recipes = recipeStore.state.recipes;
+  state.baseRecipes = recipeStore.state.recipes;
+  refreshRecipeList();
   if (renderDuringLoad) {
     renderRecipes();
     renderDashboard();
@@ -421,6 +441,9 @@ function switchAccount(id) {
   if (!account) return;
   state.activeAccountId = id;
   state.profile = { name: account.name, role: account.role };
+  // Each profile has its own "My recipes".
+  state.myRecipes = loadMyRecipes();
+  refreshRecipeList();
   render();
 }
 
@@ -755,6 +778,7 @@ function dietFlagsHtml(diet) {
 }
 
 function render() {
+  renderMyRecipes();
   renderDashboard();
   renderProfile();
   renderInventory();
@@ -834,7 +858,7 @@ function renderHeroCarousel() {
   const slides = [
     `
       <article class="featured-recipe">
-        <div class="featured-photo" role="img" aria-label="Meal planning" style="background-image:url('${image}')"></div>
+        <div class="featured-photo" role="img" aria-label="Meal planning" style="background-image:url('${escapeHtml(image)}')"></div>
         <div class="featured-copy">
           <div class="featured-kickers"><span class="pantry-match">YOUR PLANNED</span><span>Meal planning</span></div>
           <h2>No meals planned yet</h2>
@@ -850,7 +874,7 @@ function renderHeroCarousel() {
         : suggested
       ? `
         <article class="featured-recipe featured-recipe--suggested">
-          <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${image}')"></div>
+          <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${escapeHtml(image)}')"></div>
           <div class="featured-copy">
             <div class="featured-kickers"><span class="pantry-match">${suggested.recipe.ingredients.length ? `${suggested.percent}% PANTRY MATCH` : "NO INGREDIENT LIST"}</span><span>A suggestion</span>${dietFlagsHtml(suggested.diet)}</div>
             <h2>${escapeHtml(suggested.recipe.name)}</h2>
@@ -870,7 +894,7 @@ function renderHeroCarousel() {
         }</div></article>`,
     `
       <article class="featured-recipe future-slide">
-        <div class="featured-photo" role="img" aria-label="Recipe ideas" style="background-image:url('${image}')"></div>
+        <div class="featured-photo" role="img" aria-label="Recipe ideas" style="background-image:url('${escapeHtml(image)}')"></div>
         <div class="featured-copy">
           <div class="featured-kickers"><span class="pantry-match">MORE TO COME</span><span>CookItUp inspiration</span></div>
           <h2>Your next idea is on its way.</h2>
@@ -1192,7 +1216,7 @@ function renderMealPlan() {
         <div class="mealplan-slot is-filled">
           <span
             class="mealplan-slot-photo"
-            style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80"}')"
+            style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80")}')"
           ></span>
           <div>
             <strong>${escapeHtml(recipe.name)}</strong>
@@ -1396,7 +1420,7 @@ async function generateAISubstitutions() {
 }
 // Shared recipe-card markup for the Recipes grid and the Favorites page.
 function recipeCardHtml({ recipe, hits, missing, diet }) {
-  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80"}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}</div><div class="recipe-body"><h3>${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
+  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80")}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}${recipe.mine ? `<button type="button" class="recipe-edit" data-edit-my-recipe="${escapeHtml(recipe.id)}" aria-label="Edit ${escapeHtml(recipe.name)}">✎ Edit</button>` : ""}</div><div class="recipe-body">${recipe.mine ? `<span class="recipe-mine">${recipe.source === "web" ? `From ${escapeHtml(recipe.author || sourceSite(recipe.sourceUrl))}` : "Your recipe"}</span>` : ""}<h3 title="${escapeHtml(recipe.name)}">${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
 }
 // The strip above the recipe grid: what's filtered, and the show/hide option.
 function renderRecipeNotice(outside) {
@@ -1762,7 +1786,7 @@ function openRecipe(id) {
   $("#recipe-detail").innerHTML =
     `<button class="icon-button close-detail" aria-label="Close recipe">×</button>
       <div class="recipe-visual">
-        <div class="detail-photo" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85"}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
+        <div class="detail-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
         <span class="recipe-time-badge">◷ &nbsp;${recipe.time} minutes</span>
         <div class="recipe-photo-meta"><span id="photo-servings">♧ &nbsp;${servingCount} servings</span><span>♨ &nbsp;${formatNumber(calorieCount)} kcal per serving</span></div>
       </div>
@@ -1780,7 +1804,9 @@ function openRecipe(id) {
             <button type="button" class="button secondary" data-action="add-to-mealplan">
               + Add to meal plan
             </button>
+            ${recipe.mine ? `<button type="button" class="button secondary" data-edit-my-recipe="${escapeHtml(recipe.id)}">✎ Edit recipe</button>` : ""}
           </div>
+          ${recipe.sourceUrl ? `<p class="recipe-source">From <a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceSite(recipe.sourceUrl))}</a></p>` : ""}
           ${servingsControl}
           ${recipeActions}
         </header>
@@ -1824,6 +1850,8 @@ document.addEventListener("click", (event) => {
     void loadData();
     return;
   }
+  // Handled by the My recipes listener; don't also open the card.
+  if (event.target.closest("[data-edit-my-recipe]")) return;
   const favoriteRecipeBtn = event.target.closest("[data-favorite-recipe]");
   if (favoriteRecipeBtn) {
     toggleFavoriteRecipe(favoriteRecipeBtn.dataset.favoriteRecipe);
@@ -2784,6 +2812,383 @@ window.addEventListener("beforeprint", preparePrint);
 window.addEventListener("afterprint", () => {
   document.body.classList.remove("printing-recipe");
   $("#print-area").replaceChildren();
+});
+
+// --- My recipes --------------------------------------------------------------
+// Recipes people add themselves (homemade or imported from a web page),
+// saved per household profile in this browser. Save to file / Load file
+// keep a copy on the computer or move them to another device.
+function loadMyRecipes() {
+  try {
+    return loadProfileRecipes(localStorage, state.activeAccountId);
+  } catch {
+    return [];
+  }
+}
+// Returns false if the browser refused (usually storage is full of photos).
+function saveMyRecipes() {
+  try {
+    saveProfileRecipes(localStorage, state.activeAccountId, state.myRecipes);
+    return true;
+  } catch {
+    showToast("Couldn't save: browser storage is full. Remove a photo or save your recipes to a file.");
+    return false;
+  }
+}
+// The recipe list is the profile's own recipes, then the built-in ones.
+function refreshRecipeList() {
+  state.recipes = [...(state.myRecipes || []), ...(state.baseRecipes || [])];
+}
+function sourceSite(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "the web";
+  }
+}
+
+function renderMyRecipes() {
+  const list = $("#my-recipes-list");
+  if (!list) return;
+  const mine = state.myRecipes || [];
+  $("#my-recipes-caption").textContent = mine.length
+    ? `${mine.length} saved in ${state.profile.name}'s profile. They also show in Recipe ideas below.`
+    : `Save your own recipes or ones from the web. They're kept in ${state.profile.name}'s profile.`;
+  $("#save-recipe-file").disabled = mine.length === 0;
+  list.innerHTML = mine
+    .map((recipe) => recipeCardHtml({ recipe, ...recipeMatch(recipe), diet: checkRecipe(recipe, state.prefs) }))
+    .join("");
+}
+
+// The form, for a new recipe, an imported draft or editing a saved one.
+let editingRecipeId = null;
+let recipeFormDraft = { source: "homemade", sourceUrl: null, author: null, image: "" };
+
+function setRecipePhoto(image) {
+  image = isSafeImage(image) ? image : "";
+  recipeFormDraft.image = image;
+  const preview = $("#recipe-photo-preview");
+  preview.style.backgroundImage = image ? `url('${image}')` : "";
+  preview.classList.toggle("has-photo", Boolean(image));
+  $("#recipe-photo-remove").hidden = !image;
+}
+
+function openRecipeForm(recipe = null, { draft = null } = {}) {
+  const form = $("#recipe-form");
+  form.reset();
+  $("#recipe-form-error").textContent = "";
+  const source = recipe ?? draft;
+  editingRecipeId = recipe?.id ?? null;
+  recipeFormDraft = {
+    source: source?.source === "web" ? "web" : "homemade",
+    sourceUrl: source?.sourceUrl ?? null,
+    author: source?.author || null,
+    image: "",
+  };
+  $("#recipe-form-title").textContent = recipe ? "Edit recipe" : draft ? "Check the imported recipe" : "New recipe";
+  $("#recipe-form-source").textContent = recipeFormDraft.sourceUrl
+    ? `From ${sourceSite(recipeFormDraft.sourceUrl)}. Check the details, then save.`
+    : "Ingredients like “2 cups flour” are matched to your pantry and scale with servings.";
+  $("#recipe-form-delete").hidden = !recipe;
+  $("#recipe-category-suggestions").innerHTML = [...new Set(state.recipes.map((r) => r.category))]
+    .map((category) => `<option value="${escapeHtml(category)}"></option>`)
+    .join("");
+  if (source) {
+    form.elements.name.value = source.name ?? "";
+    form.elements.time.value = source.time ?? "";
+    form.elements.servings.value = source.servings ?? "";
+    form.elements.calories.value = source.calories ?? "";
+    form.elements.category.value = source.category === "My recipes" ? "" : (source.category ?? "");
+    form.elements.description.value = source.description ?? "";
+    form.elements.ingredients.value = (
+      recipe ? ingredientLines(recipe, formatAmount) : (source.ingredientLines ?? source.ingredients ?? [])
+    ).join("\n");
+    form.elements.steps.value = (source.steps ?? []).join("\n");
+  }
+  setRecipePhoto(source?.image ?? "");
+  $("#recipe-form-dialog").showModal();
+  form.elements.name.focus();
+}
+
+// Shrinks a photo so it fits in browser storage (max 900px, JPEG).
+async function photoToDataUrl(file) {
+  if (!file.type.startsWith("image/")) throw new Error("That file isn't a photo.");
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, 900 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    let quality = 0.82;
+    let data = canvas.toDataURL("image/jpeg", quality);
+    while (data.length > 250_000 && quality > 0.45) {
+      quality -= 0.1;
+      data = canvas.toDataURL("image/jpeg", quality);
+    }
+    return data;
+  } catch {
+    throw new Error("Couldn't read that photo. Try a JPEG or PNG.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+$("#recipe-photo-input").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    setRecipePhoto(await photoToDataUrl(file));
+    $("#recipe-form-error").textContent = "";
+  } catch (error) {
+    $("#recipe-form-error").textContent = error.message;
+  }
+});
+$("#recipe-photo-remove").addEventListener("click", () => setRecipePhoto(""));
+
+$("#recipe-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
+  let recipe;
+  try {
+    recipe = buildRecipe(
+      { ...fields, image: recipeFormDraft.image },
+      {
+        id: editingRecipeId,
+        source: recipeFormDraft.source,
+        sourceUrl: recipeFormDraft.sourceUrl,
+        author: recipeFormDraft.author,
+      },
+    );
+  } catch (error) {
+    $("#recipe-form-error").textContent = error.message;
+    return;
+  }
+  if (editingRecipeId) {
+    storeRecipe(recipe, { replaceId: editingRecipeId });
+    return;
+  }
+  // The same link, or nearly the same recipe from the same creator, doesn't
+  // get a second card: ask which version to keep.
+  const duplicate = findDuplicateRecipe(recipe, state.myRecipes);
+  if (duplicate) {
+    askWhichToKeep(duplicate, recipe);
+    return;
+  }
+  if (state.myRecipes.length >= MY_RECIPE_LIMITS.recipes) {
+    $("#recipe-form-error").textContent = `A profile can hold up to ${MY_RECIPE_LIMITS.recipes} recipes. Save some to a file and remove them first.`;
+    return;
+  }
+  storeRecipe(recipe);
+});
+
+// Saves a recipe, either as a new card or in place of an existing one (which
+// keeps its id, so favorites and the meal plan still point at it).
+function storeRecipe(recipe, { replaceId = null } = {}) {
+  const previous = state.myRecipes;
+  if (replaceId) {
+    recipe = { ...recipe, id: replaceId };
+    state.myRecipes = state.myRecipes.map((item) => (item.id === replaceId ? recipe : item));
+  } else {
+    state.myRecipes = [recipe, ...state.myRecipes];
+  }
+  if (!saveMyRecipes()) {
+    state.myRecipes = previous;
+    $("#recipe-form-error").textContent = "Browser storage is full. Try a smaller photo or none.";
+    return false;
+  }
+  refreshRecipeList();
+  $("#recipe-form-dialog").close();
+  render();
+  showToast(replaceId ? `${recipe.name} updated.` : `${recipe.name} saved to My recipes.`);
+  return true;
+}
+
+function duplicateSummary(recipe) {
+  const from = recipe.author || (recipe.sourceUrl ? sourceSite(recipe.sourceUrl) : "You");
+  return `${recipe.ingredients.length} ingredients · ${recipe.steps.length} step${recipe.steps.length === 1 ? "" : "s"} · ${from}`;
+}
+
+function askWhichToKeep({ recipe: saved, reason }, incoming) {
+  const dialog = $("#duplicate-recipe-dialog");
+  $("#duplicate-recipe-title").textContent =
+    reason === "same-link" ? "You've already saved this recipe" : "This looks like one you've saved";
+  $("#duplicate-recipe-message").textContent =
+    reason === "same-link"
+      ? `“${saved.name}” came from the same link. Which version do you want to keep?`
+      : `“${saved.name}” is very close and from the same ${saved.author || saved.sourceUrl ? "creator" : "kitchen (yours)"}. Which version do you want to keep?`;
+  // The same link is the same recipe; a close match might not be.
+  $("#duplicate-keep-both").hidden = reason === "same-link";
+  $("#duplicate-saved-name").textContent = saved.name;
+  $("#duplicate-saved-meta").textContent = duplicateSummary(saved);
+  $("#duplicate-new-name").textContent = incoming.name;
+  $("#duplicate-new-meta").textContent = duplicateSummary(incoming);
+  dialog.returnValue = "";
+  dialog.addEventListener(
+    "close",
+    () => {
+      if (dialog.returnValue === "keep-new") {
+        storeRecipe(incoming, { replaceId: saved.id });
+      } else if (dialog.returnValue === "keep-both") {
+        if (state.myRecipes.length >= MY_RECIPE_LIMITS.recipes) {
+          $("#recipe-form-error").textContent = `A profile can hold up to ${MY_RECIPE_LIMITS.recipes} recipes. Save some to a file and remove them first.`;
+        } else {
+          storeRecipe(incoming);
+        }
+      } else if (dialog.returnValue === "keep-saved") {
+        $("#recipe-form-dialog").close();
+        showToast(`Kept your saved ${saved.name}.`);
+      }
+      // "Go back" leaves the form open to change things.
+    },
+    { once: true },
+  );
+  dialog.showModal();
+}
+
+document.querySelectorAll("[data-close-recipe-form]").forEach((button) =>
+  button.addEventListener("click", () => $("#recipe-form-dialog").close()),
+);
+
+// Deleting: asks first, then also clears it from favorites and the meal plan.
+$("#recipe-form-delete").addEventListener("click", () => {
+  const recipe = state.myRecipes.find((item) => item.id === editingRecipeId);
+  if (!recipe) return;
+  const dialog = $("#confirm-delete-dialog");
+  const eyebrow = dialog.querySelector(".eyebrow");
+  const oldEyebrow = eyebrow.textContent;
+  eyebrow.textContent = "MY RECIPES";
+  $("#confirm-delete-message").textContent = `${recipe.name} will be deleted from this profile. This can't be undone unless you saved it to a file.`;
+  dialog.returnValue = "";
+  dialog.addEventListener(
+    "close",
+    () => {
+      eyebrow.textContent = oldEyebrow;
+      if (dialog.returnValue !== "confirm") return;
+      state.myRecipes = state.myRecipes.filter((item) => item.id !== recipe.id);
+      saveMyRecipes();
+      state.favorites.recipes = state.favorites.recipes.filter((id) => id !== recipe.id);
+      saveFavorites();
+      for (const [day, id] of Object.entries(state.mealPlan)) if (id === recipe.id) state.mealPlan[day] = null;
+      saveMealPlan();
+      refreshRecipeList();
+      $("#recipe-form-dialog").close();
+      render();
+      showToast(`${recipe.name} deleted.`);
+    },
+    { once: true },
+  );
+  dialog.showModal();
+});
+
+document.addEventListener("click", (event) => {
+  const edit = event.target.closest("[data-edit-my-recipe]");
+  if (!edit) return;
+  const recipe = state.myRecipes.find((item) => item.id === edit.dataset.editMyRecipe);
+  if (!recipe) return;
+  if ($("#recipe-dialog").open) $("#recipe-dialog").close();
+  openRecipeForm(recipe);
+});
+$("#new-recipe").addEventListener("click", () => openRecipeForm());
+
+// Import from a link: the server reads the page, then the form opens with
+// what it found so it can be checked before saving.
+let importController = null;
+$("#import-recipe-link").addEventListener("click", () => {
+  $("#import-link-form").reset();
+  setImportStatus("");
+  $("#import-link-dialog").showModal();
+  $("#import-link-form").elements.url.focus();
+});
+function setImportStatus(message, tone = "") {
+  const status = $("#import-link-status");
+  status.className = `barcode-status${tone ? ` barcode-status--${tone}` : ""}`;
+  status.textContent = message;
+}
+document.querySelectorAll("[data-close-import]").forEach((button) =>
+  button.addEventListener("click", () => $("#import-link-dialog").close()),
+);
+$("#import-link-dialog").addEventListener("close", () => {
+  importController?.abort();
+  importController = null;
+  $("#import-link-submit").disabled = false;
+});
+$("#import-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const raw = event.currentTarget.elements.url.value.trim();
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) throw new Error();
+  } catch {
+    setImportStatus("Paste the full address of a recipe page, starting with https://", "error");
+    return;
+  }
+  importController?.abort();
+  const controller = new AbortController();
+  importController = controller;
+  $("#import-link-submit").disabled = true;
+  setImportStatus(`Reading ${sourceSite(url.href)}…`);
+  try {
+    const { recipe } = await importRecipeFromUrl(url.href);
+    if (controller.signal.aborted) return;
+    $("#import-link-dialog").close();
+    openRecipeForm(null, { draft: { ...recipe, source: "web", sourceUrl: url.href } });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    setImportStatus(
+      error.code === "NETWORK_ERROR"
+        ? "Importing needs the CookItUp server. Start it (cd Server, then npm run dev) and try again."
+        : error.message || "Couldn't import that page.",
+      "error",
+    );
+  } finally {
+    if (importController === controller) {
+      importController = null;
+      $("#import-link-submit").disabled = false;
+    }
+  }
+});
+
+// Save to file / Load file.
+$("#save-recipe-file").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(recipeFile(state.myRecipes, state.profile.name), null, 2)], {
+    type: "application/json",
+  });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `cookitup-recipes-${state.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "profile"}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showToast(`${state.myRecipes.length} recipe${state.myRecipes.length === 1 ? "" : "s"} saved to a file.`);
+});
+$("#load-recipe-file").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const { recipes, skipped } = readRecipeFile(await file.text());
+    const previous = state.myRecipes;
+    const result = mergeRecipes(state.myRecipes, recipes);
+    state.myRecipes = result.recipes;
+    if (!saveMyRecipes()) {
+      state.myRecipes = previous;
+      return;
+    }
+    refreshRecipeList();
+    render();
+    const parts = [`${result.added} recipe${result.added === 1 ? "" : "s"} added`];
+    if (recipes.length - result.added) parts.push(`${recipes.length - result.added} already saved`);
+    if (skipped) parts.push(`${skipped} couldn't be read`);
+    showToast(`${parts.join(", ")}.`);
+  } catch (error) {
+    showToast(error.message);
+  }
 });
 
 const initialPage = location.hash.slice(1);

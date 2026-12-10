@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { createInventoryRouter } from './routes/inventoryRoutes.js';
 import { createRecipeRouter } from './routes/recipeRoutes.js';
 import { createRecipeAiRouter } from './routes/recipeAiRoutes.js';
+import { createRecipeImportRouter } from './routes/recipeImportRoutes.js';
 
 const DEFAULT_CORS_ORIGINS = ['http://localhost:8000', 'http://127.0.0.1:8000'];
 
@@ -65,6 +66,8 @@ export function createApp({ database = pool } = {}) {
   app.use('/api/recipes', createRecipeRouter({ database }));
   // AI requests are stateless and use only the pantry/preferences sent for this request.
   app.use('/api/recipes/ai', createRecipeAiRouter());
+  // Reads a recipe from a web page for "Import from a link"; saves nothing.
+  app.use('/api/recipes/import', createRecipeImportRouter());
 
   // Health checks stay independent of application identity. Feature API
   // routes mounted below this point receive the development user context.
