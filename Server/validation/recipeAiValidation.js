@@ -33,10 +33,15 @@ function stringList(value, field, { maxItems = 12, maxLength = 80, allowed } = {
 
 function preferences(value) {
   requireObject(value, 'preferences');
-  onlyFields(value, new Set(['diets', 'allergies']), 'preferences');
+  onlyFields(value, new Set(['diets', 'allergies', 'customAllergies']), 'preferences');
   return {
     diets: stringList(value.diets ?? [], 'preferences.diets', { allowed: DIETS }),
     allergies: stringList(value.allergies ?? [], 'preferences.allergies', { allowed: ALLERGIES }),
+    // Free-text allergies the list doesn't cover ("kiwi"). Short words only.
+    customAllergies: stringList(value.customAllergies ?? [], 'preferences.customAllergies', {
+      maxItems: 20,
+      maxLength: 40,
+    }).map((term) => term.toLowerCase()),
   };
 }
 

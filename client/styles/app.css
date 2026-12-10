@@ -5050,3 +5050,96 @@ body.sidebar-collapsed .sidebar-theme-toggle {
 .field-hint:empty {
   display: none;
 }
+
+/* --- Custom ("Something else?") allergies ------------------------------- */
+
+.custom-allergy-form {
+  display: grid;
+  gap: 7px;
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.custom-allergy-row {
+  display: flex;
+  gap: 8px;
+}
+
+.custom-allergy-row input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px "DM Sans", sans-serif;
+}
+
+.custom-allergy-row input:focus-visible {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+  outline: none;
+}
+
+.custom-allergy-hint {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-2);
+}
+
+.custom-allergy-hint--success {
+  color: var(--green);
+}
+
+.custom-allergy-hint--error {
+  color: var(--danger);
+}
+
+.custom-allergy-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.custom-allergy-list:empty {
+  display: none;
+}
+
+.custom-allergy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.custom-allergy-remove {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.custom-allergy-remove:hover,
+.custom-allergy-remove:focus-visible {
+  background: var(--danger);
+  color: #fff;
+}
