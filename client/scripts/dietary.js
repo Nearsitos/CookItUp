@@ -100,7 +100,75 @@ function ingredientTags(name) {
 }
 
 export function emptyPreferences() {
-  return { diets: [], allergies: [] };
+  return { diets: [], allergies: [], customAllergies: [] };
+}
+
+// --- Custom allergies ("Something else?") ---------------------------------
+// Free-text allergies the list above doesn't cover, e.g. "kiwi" or "mustard".
+// Matched as whole words, plurals included: "egg" doesn't flag eggplant,
+// "strawberry" flags strawberries. Keep in step with the server copy in
+// Server/services/geminiRecipeService.js.
+export const CUSTOM_ALLERGY_LIMIT = 20;
+export const CUSTOM_ALLERGY_MAX_LENGTH = 40;
+
+function plainWords(text) {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+// "Strawberries" -> "strawberry", "peaches" -> "peach", "eggs" -> "egg"
+function singularWord(word) {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && /(ches|shes|xes|oes)$/.test(word)) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
+// The term a user typed, cleaned up for storing ("  Kiwis " -> "kiwis").
+export function cleanCustomAllergy(term) {
+  return String(term ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .slice(0, CUSTOM_ALLERGY_MAX_LENGTH);
+}
+
+export function customAllergyPattern(term) {
+  const words = plainWords(term).split(" ").filter(Boolean);
+  if (!words.length) return null;
+  const last = singularWord(words.at(-1));
+  const lastPattern = last.endsWith("y") && last.length > 2
+    ? `${last.slice(0, -1)}(?:y|ies)`
+    : `${last}(?:s|es)?`;
+  return new RegExp(`\\b${[...words.slice(0, -1), lastPattern].join(" ")}\\b`);
+}
+
+export function matchesCustomAllergy(term, ingredient) {
+  return customAllergyPattern(term)?.test(plainWords(ingredient)) ?? false;
+}
+
+// Typed allergies that mean one of the options above get that option
+// instead, since it catches more ("milk" -> Dairy also covers cheese and
+// butter). Only general words: "shrimp" or "almonds" stay custom, so they
+// don't hide every shellfish or tree-nut recipe.
+const BUILT_IN_WORDS = {
+  peanuts: ["peanut", "groundnut"],
+  "tree-nuts": ["tree nut", "nut"],
+  dairy: ["dairy", "milk", "lactose"],
+  eggs: ["egg"],
+  gluten: ["gluten", "wheat", "gluten wheat"],
+  soy: ["soy", "soya", "soybean"],
+  fish: ["fish"],
+  shellfish: ["shellfish"],
+  sesame: ["sesame"],
+};
+export function builtInAllergenFor(term) {
+  const key = plainWords(term).split(" ").filter(Boolean).map(singularWord).join(" ");
+  return Object.keys(BUILT_IN_WORDS).find((id) => BUILT_IN_WORDS[id].includes(key)) ?? null;
 }
 
 // Checks one recipe against the user's preferences.
@@ -114,7 +182,11 @@ export function checkRecipe(recipe, prefs) {
   for (const ingredient of recipe.ingredients) {
     const tags = ingredientTags(ingredient);
     const note = {
-      allergens: prefs.allergies.filter((allergy) => tags.has(allergy)),
+      // Custom allergies are listed by the words the user typed.
+      allergens: [
+        ...prefs.allergies.filter((allergy) => tags.has(allergy)),
+        ...(prefs.customAllergies ?? []).filter((term) => matchesCustomAllergy(term, ingredient)),
+      ],
       diets: prefs.diets.filter((dietId) =>
         DIETS.find((item) => item.id === dietId)?.excludes.some((tag) =>
           tags.has(tag),

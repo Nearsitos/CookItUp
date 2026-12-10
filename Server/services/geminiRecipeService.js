@@ -90,9 +90,36 @@ function assertStringList(value, field, { min = 0, max = 16 } = {}) {
   return value.map((item) => assertText(item, field));
 }
 
-function matchesPreferences(text, preferences) {
+// Custom allergies ("kiwi") match as whole words, plurals included, so "egg"
+// doesn't match eggplant. Same rule as client/scripts/dietary.js.
+function plainWords(text) {
+  return String(text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function singularWord(word) {
+  if (word.length > 4 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && /(ches|shes|xes|oes)$/.test(word)) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+export function matchesCustomAllergy(term, text) {
+  const words = plainWords(term).split(' ').filter(Boolean);
+  if (!words.length) return false;
+  const last = singularWord(words.at(-1));
+  const lastPattern = last.endsWith('y') && last.length > 2 ? `${last.slice(0, -1)}(?:y|ies)` : `${last}(?:s|es)?`;
+  return new RegExp(`\\b${[...words.slice(0, -1), lastPattern].join(' ')}\\b`).test(plainWords(text));
+}
+
+export function matchesPreferences(text, preferences) {
   const allergenConflict = preferences.allergies.some((id) => allergenPatterns[id]?.test(text));
   if (allergenConflict) return true;
+  if ((preferences.customAllergies ?? []).some((term) => matchesCustomAllergy(term, text))) return true;
   const dietText = text.replace(/\b(oat|almond|soy|coconut|cashew|rice|hemp) milk\b/gi, '$1 beverage');
   return preferences.diets.some((id) => dietPatterns[id]?.test(dietText));
 }

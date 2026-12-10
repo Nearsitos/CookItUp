@@ -576,6 +576,26 @@
               </p>
             </div>
             <div class="chip-grid" id="allergy-options"></div>
+            <form class="custom-allergy-form" id="custom-allergy-form" novalidate>
+              <label for="custom-allergy-input">Something else?</label>
+              <div class="custom-allergy-row">
+                <input
+                  id="custom-allergy-input"
+                  maxlength="40"
+                  autocomplete="off"
+                  placeholder="e.g. kiwi, mustard, strawberries"
+                  aria-describedby="custom-allergy-hint"
+                /><button type="submit" class="button secondary">Add</button>
+              </div>
+              <p class="custom-allergy-hint" id="custom-allergy-hint" aria-live="polite">
+                Recipes with these words in an ingredient are hidden too.
+              </p>
+            </form>
+            <ul
+              class="custom-allergy-list"
+              id="custom-allergy-list"
+              aria-label="Your other allergies"
+            ></ul>
           </section>
           <section class="panel pref-panel" aria-labelledby="diet-heading">
             <div class="pref-panel-heading">
