@@ -1810,10 +1810,14 @@ function openRecipe(id) {
           ),
         ].join("")
       : "";
-    // Amount is filled in by updateServings() so it can change with servings.
+    // With servings, the amount is filled in by updateServings() so it can
+    // change with them; without, it's shown as written.
+    const written = recipe.amounts?.[ingredient];
     const amount = scalable
       ? `<span class="ingredient-amount" data-amount-for="${escapeHtml(ingredient)}"></span> `
-      : "";
+      : written
+        ? `<span class="ingredient-amount">${escapeHtml(String(formatAmount(written.quantity, written.unit)))}</span> `
+        : "";
     return `${mark} ${amount}${escapeHtml(ingredient)}${flags}`;
   };
   const ingredientList = (ingredients, className = "") =>

@@ -43,6 +43,7 @@ const UNITS = [
   [/^(sticks?)$/, "stick"],
   [/^(packages?|pkgs?)$/, "package"],
   [/^(bunch(?:es)?)$/, "bunch"],
+  [/^(handfuls?)$/, "handful"],
 ];
 
 function parseNumber(text) {
@@ -62,33 +63,81 @@ function parseNumber(text) {
 
 const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
+const AMOUNT = new RegExp(
+  "^((?:\\d+\\s+)?\\d+\\/\\d+|\\d+\\s+[¼½¾⅓⅔⅛]|\\d+[¼½¾⅓⅔⅛]|\\d+(?:[.,]\\d+)?|[¼½¾⅓⅔⅛])" + // 1 1/2, 1 ½, 1½, 1.5, ½
+    "(?:\\s*(?:-|–|to)\\s*(?:\\d+(?:[.,]\\d+)?|\\d+\\/\\d+))?\\s*", // a range: 2-3, 2 to 3
+);
+
+// An amount at the start of some text: "1 ½ tbsp of paste" ->
+// { quantity: 1.5, unit: "tbsp", rest: "paste" }, or null.
+function readAmount(text) {
+  const amount = text.match(AMOUNT);
+  if (!amount) return null;
+  const quantity = parseNumber(amount[1]);
+  if (quantity === null) return null;
+  let rest = text.slice(amount[0].length);
+  let unit = null;
+  const unitWord = rest.match(/^(fl\.?\s*oz|fluid\s+ounces?|[A-Za-z]+\.?)(?:\s+|$)/);
+  if (unitWord) {
+    const word = unitWord[1].replace(/\.$/, "");
+    const found = UNITS.find(([pattern]) => pattern.test(word) || pattern.test(word.toLowerCase()));
+    if (found) {
+      unit = found[1];
+      rest = rest.slice(unitWord[0].length).replace(/^of\s+/i, "");
+    }
+  }
+  return { quantity, unit, rest: rest.trim() };
+}
+
+// An amount written after the name: "Garlic (5 cloves)", "Garlic - 5 cloves",
+// "Garlic: 5 cloves" or "Heavy cream 2 cups". Returns { name, quantity,
+// unit } or null.
+function trailingAmount(text) {
+  const shapes = [
+    /^(.+?)\s*\(([^()]+)\)(?:\s*,.*)?$/, // Garlic (5 cloves), Mozzarella (8 oz), shredded
+    /^(.+?)\s+[-–:]\s*(.+)$/, // Garlic - 5 cloves
+    /^(.+?):\s*(.+)$/, // Garlic: 5 cloves
+    /^(.+?)\s+((?:\d+\s+)?(?:\d+\/\d+|\d+(?:[.,]\d+)?|[¼½¾⅓⅔⅛])\s*[A-Za-z]+\.?)$/, // Heavy cream 2 cups
+  ];
+  for (const shape of shapes) {
+    const match = text.match(shape);
+    if (!match) continue;
+    // A note after a comma inside the brackets isn't part of the amount:
+    // "(2 cans, drained)".
+    const found = readAmount(match[2].split(",")[0].trim());
+    // Only a plain amount counts: "(2)", "(5 cloves)", "(2 cups grated)";
+    // not "(I used the brand one)". Without brackets a unit is needed, so
+    // "Chicken 65" stays a name.
+    if (!found) continue;
+    const bracketed = shape === shapes[0];
+    const extra = found.rest.split(/\s+/).filter(Boolean);
+    if (!found.unit && (!bracketed || extra.length)) continue;
+    if (extra.length > 2) continue;
+    return { name: match[1].trim(), quantity: found.quantity, unit: found.unit };
+  }
+  return null;
+}
+
 // "2 1/2 cups flour, sifted" -> { name: "Flour", quantity: 2.5, unit: "cup", text }
+// "Garlic (5 cloves)" -> { name: "Garlic", quantity: 5, unit: "clove", text }
 // "Salt and pepper to taste" -> { name: "Salt and pepper to taste", quantity: null, ... }
 // The name is what's matched against the pantry, so notes after a comma or in
 // brackets are left out of it.
 export function parseIngredientLine(line) {
   const text = String(line ?? "").replace(/\s+/g, " ").trim().slice(0, LIMITS.line);
-  let rest = text.replace(/^[-•*]\s*/, "");
-  let quantity = null;
-  let unit = null;
-  const amount = rest.match(
-    /^((?:\d+\s+)?\d+\/\d+|\d+[¼½¾⅓⅔⅛]|\d+(?:[.,]\d+)?|[¼½¾⅓⅔⅛])(?:\s*(?:-|–|to)\s*(?:\d+(?:[.,]\d+)?|\d+\/\d+))?\s*/,
-  );
-  if (amount) {
-    quantity = parseNumber(amount[1]);
-    rest = rest.slice(amount[0].length);
-    const unitWord = rest.match(/^(fl\.?\s*oz|fluid\s+ounces?|[A-Za-z]+\.?)\s+/);
-    if (unitWord) {
-      const word = unitWord[1].replace(/\.$/, "");
-      const found = UNITS.find(([pattern]) => pattern.test(word) || pattern.test(word.toLowerCase()));
-      if (found) {
-        unit = found[1];
-        rest = rest.slice(unitWord[0].length).replace(/^of\s+/i, "");
-      }
-    }
+  const clean = text.replace(/^[-•*~]\s*/, "").replace(/\bhand\s+fulls?\b/gi, "handful");
+  const leading = readAmount(clean);
+  if (leading) {
+    const name = capitalize(leading.rest.split(/,|\(|;/)[0].trim()) || capitalize(text);
+    return { name, quantity: leading.quantity, unit: leading.unit, text };
   }
-  const name = capitalize(rest.split(/,|\(|;/)[0].trim()) || capitalize(text);
-  return { name, quantity, unit, text };
+  const trailing = trailingAmount(clean.replace(/[.;,]$/, ""));
+  if (trailing) {
+    const name = capitalize(trailing.name.split(/,|\(|;/)[0].trim()) || capitalize(text);
+    return { name, quantity: trailing.quantity, unit: trailing.unit, text };
+  }
+  const name = capitalize(clean.split(/,|\(|;/)[0].trim()) || capitalize(text);
+  return { name, quantity: null, unit: null, text };
 }
 
 // An uploaded photo, or an https address that can't break out of CSS
