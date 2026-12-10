@@ -876,8 +876,8 @@
           </button>
         </div>
         <p class="form-hint">
-          Paste the address of a recipe page. You can check and change
-          everything before saving.
+          Paste the address of a recipe page or a TikTok video. You can
+          check and change everything before saving.
         </p>
         <label class="field full-field"
           >Recipe page address<input
@@ -888,6 +888,14 @@
             autocomplete="off"
             aria-describedby="import-link-status"
         /></label>
+        <label class="field full-field" id="import-caption-field" hidden
+          >The video's caption<textarea
+            name="caption"
+            rows="5"
+            maxlength="5000"
+            placeholder="In TikTok, tap the caption to open it, copy it and paste it here"
+          ></textarea
+        ></label>
         <p class="barcode-status" id="import-link-status" role="status"></p>
         <div class="dialog-actions">
           <button type="button" class="button secondary" data-close-import>

@@ -11,6 +11,7 @@ import {
   mergeRecipes,
   findDuplicateRecipe,
   sourceKey,
+  cleanVideo,
   STORAGE_KEY,
 } from "./myRecipes.js";
 
@@ -194,5 +195,79 @@ describe("duplicate recipes", () => {
   it("skips file recipes that duplicate saved ones", () => {
     const copy = { ...alPastor, id: "my-other" };
     expect(mergeRecipes([alPastor], [copy]).added).toBe(0);
+  });
+});
+
+describe("recipes saved with a video", () => {
+  const fields = { name: "Mac and cheese", ingredients: "1/3 cup butter\n2 cups cheddar", steps: "" };
+
+  it("lets the video stand in for the steps", () => {
+    expect(() => buildRecipe(fields)).toThrow("at least one step");
+    const recipe = buildRecipe(fields, {
+      source: "web",
+      sourceUrl: "https://www.tiktok.com/@chefzealand/video/7711165554341580063",
+      author: "@chefzealand",
+      video: { provider: "tiktok", id: "7711165554341580063" },
+    });
+    expect(recipe).toMatchObject({ steps: [], author: "@chefzealand", video: { provider: "tiktok", id: "7711165554341580063" } });
+    expect(cleanStoredRecipe(JSON.parse(JSON.stringify(recipe)))).toEqual(recipe);
+  });
+
+  it("only keeps TikTok videos with a numeric id", () => {
+    expect(cleanVideo({ provider: "tiktok", id: "7711165554341580063" })).toEqual({ provider: "tiktok", id: "7711165554341580063" });
+    expect(cleanVideo({ provider: "tiktok", id: "1?x=<script>" })).toBeNull();
+    expect(cleanVideo({ provider: "youtube", id: "12345678901" })).toBeNull();
+    expect(cleanStoredRecipe({ ...buildRecipe({ ...fields, steps: "Bake." }), video: { provider: "tiktok", id: "javascript:1" } }).video).toBeUndefined();
+  });
+});
+
+describe("amounts written after the name", () => {
+  const read = (line) => {
+    const { name, quantity, unit } = parseIngredientLine(line);
+    return [name, quantity, unit];
+  };
+
+  it("reads amounts in brackets, after a dash or colon, or at the end", () => {
+    expect(read("Garlic (5 cloves)")).toEqual(["Garlic", 5, "clove"]);
+    expect(read("Chicken breast (2)")).toEqual(["Chicken breast", 2, null]);
+    expect(read("Tomato Paste (1 ½ tbsp)")).toEqual(["Tomato Paste", 1.5, "tbsp"]);
+    expect(read("Parmigiano Reggiano (2 cups grated)")).toEqual(["Parmigiano Reggiano", 2, "cup"]);
+    expect(read("Spinach (1 hand full)")).toEqual(["Spinach", 1, "handful"]);
+    expect(read("Black beans (2 cans, drained)")).toEqual(["Black beans", 2, "can"]);
+    expect(read("Mozzarella (8 oz), shredded")).toEqual(["Mozzarella", 8, "oz"]);
+    expect(read("Heavy cream - 2 cups")).toEqual(["Heavy cream", 2, "cup"]);
+    expect(read("Butter: 3 tbsp")).toEqual(["Butter", 3, "tbsp"]);
+    expect(read("Heavy cream 2 cups")).toEqual(["Heavy cream", 2, "cup"]);
+    expect(read("1 head roasted garlic")).toEqual(["Roasted garlic", 1, "head"]);
+    expect(read("1-2 Ibs skirt steak")).toEqual(["Skirt steak", 1, "lb"]);
+    expect(read("1 jar of chickpeas, rinsed")).toEqual(["Chickpeas", 1, "jar"]);
+    expect(read("1/2 a red onion sliced thin")).toEqual(["Red onion sliced thin", 0.5, null]);
+    expect(read("1/3-1/4 cup olive oil")).toEqual(["Olive oil", 1 / 3, "cup"]);
+  });
+
+  it("reads a whole number with a fraction sign", () => {
+    expect(read("1 ½ tbsp Tomato Paste")).toEqual(["Tomato Paste", 1.5, "tbsp"]);
+  });
+
+  it("doesn't mistake other numbers or notes for amounts", () => {
+    expect(read("Chicken 65")).toEqual(["Chicken 65", null, null]);
+    expect(read("Salt (tt)")).toEqual(["Salt", null, null]);
+    expect(read("Bouillon (I used the roasted chicken base)")).toEqual(["Bouillon", null, null]);
+  });
+
+  it("repairs recipes saved before this was read right", () => {
+    const old = {
+      id: "my-old",
+      name: "Soup",
+      ingredients: ["½ tbsp Tomato Paste", "Garlic"],
+      amounts: { "½ tbsp Tomato Paste": { quantity: 1, unit: null }, Garlic: { quantity: 5, unit: "clove" } },
+      steps: [],
+      source: "web",
+      video: { provider: "tiktok", id: "7446820131843640622" },
+    };
+    expect(cleanStoredRecipe(old)).toMatchObject({
+      ingredients: ["Tomato Paste", "Garlic"],
+      amounts: { "Tomato Paste": { quantity: 1.5, unit: "tbsp" }, Garlic: { quantity: 5, unit: "clove" } },
+    });
   });
 });

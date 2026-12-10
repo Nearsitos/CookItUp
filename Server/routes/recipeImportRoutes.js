@@ -28,7 +28,8 @@ export function createRecipeImportRouter({ service = createRecipeImportService()
   const router = Router();
   router.use(createRateLimiter());
 
-  // POST /api/recipes/import { url } -> { recipe } (a draft; nothing is saved)
+  // POST /api/recipes/import { url, caption? } -> { recipe, needsCaption? }
+  // (a draft; nothing is saved). caption is for TikTok links.
   router.post('/', async (req, res, next) => {
     const url = req.body?.url;
     if (typeof url !== 'string' || !url.trim() || url.length > 2000) {
@@ -39,8 +40,17 @@ export function createRecipeImportRouter({ service = createRecipeImportService()
         details: [{ field: 'url', message: 'Must be a web address up to 2000 characters' }],
       });
     }
+    const caption = req.body?.caption ?? '';
+    if (typeof caption !== 'string' || caption.length > 5000) {
+      return next({
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: 'Request validation failed',
+        details: [{ field: 'caption', message: 'Must be text up to 5000 characters' }],
+      });
+    }
     try {
-      return res.status(200).json(await service.importFromUrl(url.trim()));
+      return res.status(200).json(await service.importFromUrl(url.trim(), { caption: caption.trim() }));
     } catch (error) {
       return next(error);
     }
