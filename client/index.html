@@ -276,6 +276,36 @@
             <span class="match-caption" id="match-caption"></span>
           </div>
           <div class="pref-notice hidden" id="recipe-pref-notice"></div>
+          <section class="panel my-recipes-panel" aria-labelledby="my-recipes-title">
+            <div class="my-recipes-heading">
+              <div>
+                <h2 id="my-recipes-title">My recipes</h2>
+                <p class="lede" id="my-recipes-caption">
+                  Save your own recipes or ones from the web. They're kept in
+                  this profile.
+                </p>
+              </div>
+              <div class="my-recipes-actions">
+                <button class="button primary" id="new-recipe" type="button">
+                  + New recipe
+                </button>
+                <button class="button secondary" id="import-recipe-link" type="button">
+                  Import from a link
+                </button>
+                <button class="button secondary" id="save-recipe-file" type="button">
+                  Save to file
+                </button>
+                <label class="button secondary file-button"
+                  >Load file<input
+                    type="file"
+                    id="load-recipe-file"
+                    accept=".json,application/json"
+                    class="visually-hidden"
+                /></label>
+              </div>
+            </div>
+            <div class="recipe-grid my-recipes-list" id="my-recipes-list"></div>
+          </section>
           <section class="ai-ideas-panel" aria-labelledby="ai-ideas-title">
             <div class="ai-ideas-heading">
               <div>
@@ -752,6 +782,150 @@
     </dialog>
     <dialog id="recipe-dialog">
       <div id="recipe-detail" class="recipe-detail"></div>
+    </dialog>
+    <dialog id="recipe-form-dialog" aria-labelledby="recipe-form-title">
+      <form id="recipe-form" method="dialog" novalidate>
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow" id="recipe-form-eyebrow">MY RECIPES</p>
+            <h2 id="recipe-form-title">New recipe</h2>
+          </div>
+          <button class="icon-button" type="button" data-close-recipe-form aria-label="Close">
+            ×
+          </button>
+        </div>
+        <p class="form-hint" id="recipe-form-source"></p>
+        <label class="field full-field"
+          >Recipe name<input name="name" maxlength="120" required autocomplete="off"
+        /></label>
+        <div class="field full-field">
+          <span>Photo (optional)</span>
+          <div class="recipe-photo-picker">
+            <div class="recipe-photo-preview" id="recipe-photo-preview" aria-hidden="true"></div>
+            <div class="recipe-photo-buttons">
+              <label class="button secondary file-button"
+                >Choose photo<input
+                  type="file"
+                  id="recipe-photo-input"
+                  accept="image/*"
+                  class="visually-hidden"
+              /></label>
+              <button type="button" class="text-button" id="recipe-photo-remove" hidden>
+                Remove photo
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="form-row form-row--three">
+          <label class="field"
+            >Time (min)<input name="time" type="number" min="0" step="1" inputmode="numeric"
+          /></label>
+          <label class="field"
+            >Servings<input name="servings" type="number" min="0" step="1" inputmode="numeric"
+          /></label>
+          <label class="field"
+            >Calories / serving<input name="calories" type="number" min="0" step="1" inputmode="numeric"
+          /></label>
+        </div>
+        <label class="field full-field"
+          >Category (optional)<input
+            name="category"
+            maxlength="40"
+            list="recipe-category-suggestions"
+            placeholder="e.g. Dinner"
+            autocomplete="off" /><datalist id="recipe-category-suggestions"></datalist
+        ></label>
+        <label class="field full-field"
+          >Short description (optional)<textarea name="description" rows="2" maxlength="500"></textarea
+        ></label>
+        <label class="field full-field"
+          >Ingredients, one per line<textarea
+            name="ingredients"
+            rows="6"
+            placeholder="2 cups flour&#10;3 eggs&#10;1 tbsp butter"
+          ></textarea
+        ></label>
+        <label class="field full-field"
+          >Steps, one per line<textarea
+            name="steps"
+            rows="6"
+            placeholder="Mix the flour and eggs.&#10;Cook in a hot pan."
+          ></textarea
+        ></label>
+        <div class="form-error" id="recipe-form-error" role="alert"></div>
+        <div class="dialog-actions">
+          <button type="button" class="button danger" id="recipe-form-delete" hidden>
+            Delete</button
+          ><button type="button" class="button secondary" data-close-recipe-form>
+            Cancel</button
+          ><button type="submit" class="button primary" id="recipe-form-submit">
+            Save recipe
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="import-link-dialog" aria-labelledby="import-link-title">
+      <form id="import-link-form" method="dialog" novalidate>
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">MY RECIPES</p>
+            <h2 id="import-link-title">Import from a link</h2>
+          </div>
+          <button class="icon-button" type="button" data-close-import aria-label="Close">
+            ×
+          </button>
+        </div>
+        <p class="form-hint">
+          Paste the address of a recipe page. You can check and change
+          everything before saving.
+        </p>
+        <label class="field full-field"
+          >Recipe page address<input
+            name="url"
+            type="url"
+            inputmode="url"
+            placeholder="https://www.example.com/recipes/pancakes"
+            autocomplete="off"
+            aria-describedby="import-link-status"
+        /></label>
+        <p class="barcode-status" id="import-link-status" role="status"></p>
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" data-close-import>
+            Cancel</button
+          ><button type="submit" class="button primary" id="import-link-submit">
+            Import
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="duplicate-recipe-dialog" aria-labelledby="duplicate-recipe-title">
+      <form method="dialog">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">MY RECIPES</p>
+            <h2 id="duplicate-recipe-title">This looks like one you've saved</h2>
+          </div>
+        </div>
+        <p class="form-hint" id="duplicate-recipe-message"></p>
+        <div class="duplicate-compare">
+          <div class="duplicate-option">
+            <span class="duplicate-label">Saved</span>
+            <strong id="duplicate-saved-name"></strong>
+            <small id="duplicate-saved-meta"></small>
+          </div>
+          <div class="duplicate-option">
+            <span class="duplicate-label">New</span>
+            <strong id="duplicate-new-name"></strong>
+            <small id="duplicate-new-meta"></small>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button type="submit" class="button secondary" value="back">Go back</button
+          ><button type="submit" class="button secondary" value="keep-both" id="duplicate-keep-both">Keep both</button
+          ><button type="submit" class="button secondary" value="keep-saved" autofocus>Keep saved one</button
+          ><button type="submit" class="button primary" value="keep-new">Use new one</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="confirm-delete-dialog" aria-labelledby="confirm-delete-title">
       <form method="dialog">

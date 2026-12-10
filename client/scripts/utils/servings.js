@@ -38,9 +38,24 @@ function formatMetric(quantity, unit) {
  * (0.125, "g") -> "a pinch", (1.5, null) -> "1½". Returns "" when there is
  * no quantity ("salt, to taste").
  */
+// Unit words that take an "s" for more than one ("2 cups", "3 cloves").
+// Abbreviations (tbsp, oz) and metric stay as they are.
+const PLURAL_UNITS = {
+  cup: "cups",
+  clove: "cloves",
+  can: "cans",
+  slice: "slices",
+  stick: "sticks",
+  package: "packages",
+  bunch: "bunches",
+  pinch: "pinches",
+  dash: "dashes",
+};
+
 export function formatAmount(quantity, unit) {
   if (quantity == null || Number.isNaN(quantity)) return "";
   if (unit === "g" || unit === "ml") return formatMetric(quantity, unit);
   const count = formatCount(quantity);
-  return unit ? `${count} ${unit}` : count;
+  const word = PLURAL_UNITS[unit] && Math.round(quantity * 4) > 4 ? PLURAL_UNITS[unit] : unit;
+  return unit ? `${count} ${word}` : count;
 }

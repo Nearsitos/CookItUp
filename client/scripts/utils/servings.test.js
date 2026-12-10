@@ -51,3 +51,13 @@ describe("formatAmount", () => {
     expect(formatAmount(null, "g")).toBe("");
   });
 });
+
+describe("formatAmount plurals", () => {
+  it("adds an s to unit words for more than one", () => {
+    expect(formatAmount(2, "cup")).toBe("2 cups");
+    expect(formatAmount(1, "cup")).toBe("1 cup");
+    expect(formatAmount(0.5, "cup")).toBe("½ cup");
+    expect(formatAmount(1.5, "clove")).toBe("1½ cloves");
+    expect(formatAmount(2, "tbsp")).toBe("2 tbsp");
+  });
+});
