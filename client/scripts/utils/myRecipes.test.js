@@ -11,6 +11,7 @@ import {
   mergeRecipes,
   findDuplicateRecipe,
   sourceKey,
+  cleanVideo,
   STORAGE_KEY,
 } from "./myRecipes.js";
 
@@ -194,5 +195,28 @@ describe("duplicate recipes", () => {
   it("skips file recipes that duplicate saved ones", () => {
     const copy = { ...alPastor, id: "my-other" };
     expect(mergeRecipes([alPastor], [copy]).added).toBe(0);
+  });
+});
+
+describe("recipes saved with a video", () => {
+  const fields = { name: "Mac and cheese", ingredients: "1/3 cup butter\n2 cups cheddar", steps: "" };
+
+  it("lets the video stand in for the steps", () => {
+    expect(() => buildRecipe(fields)).toThrow("at least one step");
+    const recipe = buildRecipe(fields, {
+      source: "web",
+      sourceUrl: "https://www.tiktok.com/@chefzealand/video/7711165554341580063",
+      author: "@chefzealand",
+      video: { provider: "tiktok", id: "7711165554341580063" },
+    });
+    expect(recipe).toMatchObject({ steps: [], author: "@chefzealand", video: { provider: "tiktok", id: "7711165554341580063" } });
+    expect(cleanStoredRecipe(JSON.parse(JSON.stringify(recipe)))).toEqual(recipe);
+  });
+
+  it("only keeps TikTok videos with a numeric id", () => {
+    expect(cleanVideo({ provider: "tiktok", id: "7711165554341580063" })).toEqual({ provider: "tiktok", id: "7711165554341580063" });
+    expect(cleanVideo({ provider: "tiktok", id: "1?x=<script>" })).toBeNull();
+    expect(cleanVideo({ provider: "youtube", id: "12345678901" })).toBeNull();
+    expect(cleanStoredRecipe({ ...buildRecipe({ ...fields, steps: "Bake." }), video: { provider: "tiktok", id: "javascript:1" } }).video).toBeUndefined();
   });
 });

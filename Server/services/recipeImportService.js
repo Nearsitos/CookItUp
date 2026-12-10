@@ -13,6 +13,14 @@ import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import {
+  isTikTokUrl,
+  videoIdFromUrl,
+  parseTikTokPage,
+  parseCaption,
+  canonicalTikTokUrl,
+} from './tiktokRecipe.js';
+import { createGeminiRecipeService } from './geminiRecipeService.js';
 
 const MAX_BYTES = 3 * 1024 * 1024;
 const TIMEOUT_MS = 10_000;
@@ -94,7 +102,7 @@ export function checkImportUrl(value) {
 }
 
 // --- Fetching ----------------------------------------------------------------
-function requestOnce(url) {
+function requestOnce(url, accept = 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5') {
   return new Promise((resolve, reject) => {
     const client = url.protocol === 'https:' ? https : http;
     const req = client.request(
@@ -105,7 +113,7 @@ function requestOnce(url) {
         timeout: TIMEOUT_MS,
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          Accept: accept,
           'Accept-Encoding': 'gzip, deflate, br',
           'Accept-Language': 'en-US,en;q=0.8',
         },
@@ -118,7 +126,7 @@ function requestOnce(url) {
   });
 }
 
-function readBody(res) {
+function readBody(res, maxBytes = MAX_BYTES) {
   return new Promise((resolve, reject) => {
     const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
     const stream =
@@ -134,7 +142,7 @@ function readBody(res) {
     }, TIMEOUT_MS);
     stream.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BYTES) {
+      if (size > maxBytes) {
         clearTimeout(timer);
         res.destroy();
         reject(importError(413, 'PAGE_TOO_LARGE', 'That page is too large to import'));
@@ -144,7 +152,7 @@ function readBody(res) {
     });
     stream.on('end', () => {
       clearTimeout(timer);
-      resolve(Buffer.concat(chunks).toString('utf8'));
+      resolve(Buffer.concat(chunks));
     });
     stream.on('error', (error) => {
       clearTimeout(timer);
@@ -182,9 +190,28 @@ export async function fetchPage(startUrl) {
       res.resume();
       throw importError(422, 'NOT_A_WEB_PAGE', "That link isn't a web page");
     }
-    return { html: await readBody(res), finalUrl: url.href };
+    return { html: (await readBody(res)).toString('utf8'), finalUrl: url.href };
   }
   throw importError(422, 'TOO_MANY_REDIRECTS', 'That page redirected too many times');
+}
+
+// A TikTok cover picture as a data: URL, so it keeps working after TikTok's
+// signed picture link expires. Only TikTok's own picture servers.
+const COVER_HOSTS = /(^|\.)(tiktokcdn(-us|-eu)?\.com|ibyteimg\.com)$/i;
+const COVER_TYPES = /^image\/(jpeg|png|webp)$/i;
+const MAX_COVER_BYTES = 1.5 * 1024 * 1024;
+
+export async function fetchCover(coverUrl) {
+  const url = checkImportUrl(coverUrl);
+  if (url.protocol !== 'https:' || !COVER_HOSTS.test(url.hostname)) return '';
+  const res = await requestOnce(url, 'image/jpeg,image/png,image/webp;q=0.9');
+  const type = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (res.statusCode !== 200 || !COVER_TYPES.test(type)) {
+    res.resume();
+    return '';
+  }
+  const body = await readBody(res, MAX_COVER_BYTES);
+  return `data:${type};base64,${body.toString('base64')}`;
 }
 
 // --- Reading the recipe -------------------------------------------------------
@@ -320,9 +347,98 @@ export function parseRecipeFromHtml(html, baseUrl) {
   return null;
 }
 
-export function createRecipeImportService({ fetcher = fetchPage } = {}) {
+// Gemini tidies a caption when the server has a key; otherwise (or if it
+// fails) the caption is split by rules in tiktokRecipe.js.
+function defaultCaptionOrganizer() {
+  if (!process.env.GEMINI_API_KEY?.trim()) return null;
+  const gemini = createGeminiRecipeService();
+  return (caption) => gemini.organizeCaption({ caption });
+}
+
+function handleFromUrl(url) {
+  try {
+    return new URL(url).pathname.match(/^\/@([\w.]{1,40})(?:\/|$)/)?.[1] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function createRecipeImportService({
+  fetcher = fetchPage,
+  coverFetcher = fetchCover,
+  captionOrganizer = defaultCaptionOrganizer(),
+} = {}) {
+  // TikTok: the recipe comes from the caption, and the video itself is
+  // played in TikTok's embedded player. If TikTok didn't send the caption to
+  // the server, the person can paste it in (caption).
+  async function importTikTok(url, caption) {
+    checkImportUrl(url);
+    let id = videoIdFromUrl(url);
+    let finalUrl = url;
+    let page = null;
+    if (!caption || !id) {
+      try {
+        const result = await fetcher(url);
+        finalUrl = result.finalUrl;
+        page = parseTikTokPage(result.html);
+      } catch (error) {
+        if (!id) throw error;
+      }
+    }
+    id = id || page?.id || videoIdFromUrl(finalUrl);
+    if (!id) {
+      throw importError(422, 'NOT_A_TIKTOK_VIDEO', "That TikTok link isn't for a single video. Open the video and copy its link.");
+    }
+    const handle = page?.handle || handleFromUrl(finalUrl) || handleFromUrl(url);
+    const base = {
+      author: handle ? `@${handle}` : '',
+      sourceUrl: canonicalTikTokUrl(id, handle),
+      video: { provider: 'tiktok', id },
+      time: null,
+      servings: null,
+      calories: null,
+      category: '',
+    };
+    const text = String(caption || page?.caption || '').trim();
+    if (!text) {
+      return {
+        recipe: { ...base, name: '', image: '', description: '', ingredientLines: [], steps: [] },
+        needsCaption: true,
+      };
+    }
+    let parsed = null;
+    if (captionOrganizer) {
+      try {
+        parsed = await captionOrganizer(text);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!parsed?.ingredientLines?.length) parsed = parseCaption(text);
+    let image = '';
+    if (page?.cover) {
+      try {
+        image = await coverFetcher(page.cover);
+      } catch {
+        image = '';
+      }
+    }
+    return {
+      recipe: {
+        ...base,
+        name: parsed.name || (handle ? `Recipe from @${handle}` : 'TikTok recipe'),
+        image,
+        description: parsed.description || '',
+        ingredientLines: parsed.ingredientLines,
+        steps: parsed.steps,
+      },
+      needsCaption: false,
+    };
+  }
+
   return {
-    async importFromUrl(url) {
+    async importFromUrl(url, { caption = '' } = {}) {
+      if (isTikTokUrl(url)) return importTikTok(url, caption);
       const { html, finalUrl } = await fetcher(url);
       const recipe = parseRecipeFromHtml(html, finalUrl);
       if (!recipe) {

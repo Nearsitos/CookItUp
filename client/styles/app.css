@@ -5277,3 +5277,65 @@ body.sidebar-collapsed .sidebar-theme-toggle {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* --- Recipes saved from TikTok --------------------------------------------- */
+#recipe-dialog .recipe-visual--video {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 10px;
+  background: #000;
+}
+
+.recipe-video {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #000;
+}
+
+.recipe-video-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.recipe-video-meta span,
+.recipe-video-meta a {
+  border-radius: 7px;
+  background: #fff;
+  color: #28352c;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 10px;
+}
+
+.recipe-video-meta a {
+  text-decoration: none;
+}
+
+.recipe-video-meta a:hover,
+.recipe-video-meta a:focus-visible {
+  text-decoration: underline;
+}
+
+#import-caption-field textarea {
+  min-height: 110px;
+  font: inherit;
+  resize: vertical;
+}
+
+@media (max-width: 760px) {
+  #recipe-dialog .recipe-detail:has(.recipe-visual--video) {
+    grid-template-rows: minmax(420px, 70vh) minmax(0, 1fr);
+    overflow-y: auto;
+  }
+}
+
+#import-caption-field[hidden] {
+  display: none;
+}

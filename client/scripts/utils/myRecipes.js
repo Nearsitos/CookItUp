@@ -104,7 +104,18 @@ export function isSafeImage(image) {
 
 // Turns form fields into a saved recipe. Throws an Error listing what's
 // missing so the form can say so.
-export function buildRecipe(fields, { id, source = "homemade", sourceUrl = null, author = null, now = Date.now() } = {}) {
+// A video to play with the recipe: only TikTok, by its numeric id.
+export function cleanVideo(video) {
+  return video?.provider === "tiktok" && /^\d{8,25}$/.test(String(video.id))
+    ? { provider: "tiktok", id: String(video.id) }
+    : null;
+}
+
+export function buildRecipe(
+  fields,
+  { id, source = "homemade", sourceUrl = null, author = null, video = null, now = Date.now() } = {},
+) {
+  const clip = cleanVideo(video);
   const text = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
   const lines = (value, max = LIMITS.line) =>
     (Array.isArray(value) ? value : String(value ?? "").split(/\r?\n/))
@@ -125,7 +136,8 @@ export function buildRecipe(fields, { id, source = "homemade", sourceUrl = null,
   const problems = [];
   if (!name) problems.push("a name");
   if (!parsed.length) problems.push("at least one ingredient");
-  if (!steps.length) problems.push("at least one step");
+  // A recipe with its video can leave the steps to the video.
+  if (!steps.length && !clip) problems.push("at least one step");
   if (problems.length) throw new Error(`Add ${problems.join(", ")}.`);
 
   // Two lines with the same name (e.g. "Salt" twice) are kept once.
@@ -154,6 +166,7 @@ export function buildRecipe(fields, { id, source = "homemade", sourceUrl = null,
     source: source === "web" ? "web" : "homemade",
     ...(sourceUrl && { sourceUrl: String(sourceUrl).slice(0, 2000) }),
     ...(byline && { author: byline }),
+    ...(clip && { video: clip }),
   };
 }
 
@@ -186,6 +199,7 @@ export function cleanStoredRecipe(recipe) {
         source: recipe.source,
         sourceUrl: typeof recipe.sourceUrl === "string" && /^https?:\/\//.test(recipe.sourceUrl) ? recipe.sourceUrl : null,
         author: typeof recipe.author === "string" ? recipe.author : null,
+        video: recipe.video,
       },
     );
   } catch {

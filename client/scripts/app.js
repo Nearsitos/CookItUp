@@ -32,6 +32,7 @@ import {
   readRecipeFile,
   mergeRecipes,
   findDuplicateRecipe,
+  cleanVideo,
   isSafeImage,
   LIMITS as MY_RECIPE_LIMITS,
 } from "./utils/myRecipes.js";
@@ -1418,6 +1419,30 @@ async function generateAISubstitutions() {
   }
   renderAISubstitutions();
 }
+// The left side of the recipe popup: the photo with time, servings and
+// calories, or for a recipe saved from TikTok, the video in TikTok's own
+// player (the same details then sit under it so they don't cover the
+// player's controls).
+function recipeVisualHtml(recipe, servingCount, calorieCount) {
+  const time = recipe.time === null || recipe.time === undefined ? "Time not listed" : `${recipe.time} minutes`;
+  const calories = calorieCount === null || calorieCount === undefined
+    ? "Calories not listed"
+    : `${formatNumber(calorieCount)} kcal per serving`;
+  const servings = `<span id="photo-servings">♧ &nbsp;${recipe.mine && !recipe.servings ? "Servings not listed" : `${servingCount} servings`}</span>`;
+  if (recipe.video?.provider === "tiktok" && /^\d{8,25}$/.test(recipe.video.id)) {
+    const by = recipe.author ? ` from ${recipe.author}` : "";
+    return `<div class="recipe-visual recipe-visual--video">
+        <iframe class="recipe-video" src="https://www.tiktok.com/player/v1/${recipe.video.id}?rel=0&music_info=0&description=0&closed_caption=1" title="${escapeHtml(`TikTok video${by}: ${recipe.name}`)}" allow="fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        <div class="recipe-video-meta"><span>◷ &nbsp;${time}</span>${servings}<span>♨ &nbsp;${calories}</span>${recipe.sourceUrl ? `<a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">Open in TikTok ↗</a>` : ""}</div>
+      </div>`;
+  }
+  return `<div class="recipe-visual">
+        <div class="detail-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
+        <span class="recipe-time-badge">◷ &nbsp;${time}</span>
+        <div class="recipe-photo-meta">${servings}<span>♨ &nbsp;${calories}</span></div>
+      </div>`;
+}
+
 // Shared recipe-card markup for the Recipes grid and the Favorites page.
 function recipeCardHtml({ recipe, hits, missing, diet }) {
   return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80")}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}${recipe.mine ? `<button type="button" class="recipe-edit" data-edit-my-recipe="${escapeHtml(recipe.id)}" aria-label="Edit ${escapeHtml(recipe.name)}">✎ Edit</button>` : ""}</div><div class="recipe-body">${recipe.mine ? `<span class="recipe-mine">${recipe.source === "web" ? `From ${escapeHtml(recipe.author || sourceSite(recipe.sourceUrl))}` : "Your recipe"}</span>` : ""}<h3 title="${escapeHtml(recipe.name)}">${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
@@ -1768,9 +1793,11 @@ function openRecipe(id) {
       : '<p class="ingredient-empty">None of these ingredients are in your inventory yet.</p>';
   const stepsContent = recipe.steps.length
     ? `<ol class="detail-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>`
-    : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
+    : recipe.video
+      ? '<p class="ingredient-empty">The steps are in the video. Play it alongside the ingredients.</p>'
+      : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
   const servingCount = Number(recipe.servings || 2);
-  const calorieCount = Number(recipe.calories || 400);
+  const calorieCount = recipe.mine ? recipe.calories : Number(recipe.calories || 400);
   const servingsControl = scalable
     ? `<div class="servings-control" role="group" aria-labelledby="servings-label">
           <span class="servings-label" id="servings-label">Servings</span>
@@ -1785,11 +1812,7 @@ function openRecipe(id) {
     </div>`;
   $("#recipe-detail").innerHTML =
     `<button class="icon-button close-detail" aria-label="Close recipe">×</button>
-      <div class="recipe-visual">
-        <div class="detail-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
-        <span class="recipe-time-badge">◷ &nbsp;${recipe.time} minutes</span>
-        <div class="recipe-photo-meta"><span id="photo-servings">♧ &nbsp;${servingCount} servings</span><span>♨ &nbsp;${formatNumber(calorieCount)} kcal per serving</span></div>
-      </div>
+      ${recipeVisualHtml(recipe, servingCount, calorieCount)}
       <div class="recipe-content">
         <header class="recipe-summary">
           <div class="recipe-summary-top">
@@ -1806,7 +1829,7 @@ function openRecipe(id) {
             </button>
             ${recipe.mine ? `<button type="button" class="button secondary" data-edit-my-recipe="${escapeHtml(recipe.id)}">✎ Edit recipe</button>` : ""}
           </div>
-          ${recipe.sourceUrl ? `<p class="recipe-source">From <a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceSite(recipe.sourceUrl))}</a></p>` : ""}
+          ${recipe.sourceUrl ? `<p class="recipe-source">From <a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(recipe.author ? `${recipe.author}${recipe.video ? " on TikTok" : ` · ${sourceSite(recipe.sourceUrl)}`}` : sourceSite(recipe.sourceUrl))}</a></p>` : ""}
           ${servingsControl}
           ${recipeActions}
         </header>
@@ -2862,7 +2885,7 @@ function renderMyRecipes() {
 
 // The form, for a new recipe, an imported draft or editing a saved one.
 let editingRecipeId = null;
-let recipeFormDraft = { source: "homemade", sourceUrl: null, author: null, image: "" };
+let recipeFormDraft = { source: "homemade", sourceUrl: null, author: null, video: null, image: "" };
 
 function setRecipePhoto(image) {
   image = isSafeImage(image) ? image : "";
@@ -2883,10 +2906,13 @@ function openRecipeForm(recipe = null, { draft = null } = {}) {
     source: source?.source === "web" ? "web" : "homemade",
     sourceUrl: source?.sourceUrl ?? null,
     author: source?.author || null,
+    video: cleanVideo(source?.video),
     image: "",
   };
   $("#recipe-form-title").textContent = recipe ? "Edit recipe" : draft ? "Check the imported recipe" : "New recipe";
-  $("#recipe-form-source").textContent = recipeFormDraft.sourceUrl
+  $("#recipe-form-source").textContent = recipeFormDraft.video
+    ? `From ${recipeFormDraft.author || "TikTok"}. Check the details, then save. Steps can stay empty: the video plays next to the recipe.`
+    : recipeFormDraft.sourceUrl
     ? `From ${sourceSite(recipeFormDraft.sourceUrl)}. Check the details, then save.`
     : "Ingredients like “2 cups flour” are matched to your pantry and scale with servings.";
   $("#recipe-form-delete").hidden = !recipe;
@@ -2963,6 +2989,7 @@ $("#recipe-form").addEventListener("submit", (event) => {
         source: recipeFormDraft.source,
         sourceUrl: recipeFormDraft.sourceUrl,
         author: recipeFormDraft.author,
+        video: recipeFormDraft.video,
       },
     );
   } catch (error) {
@@ -3099,8 +3126,16 @@ $("#new-recipe").addEventListener("click", () => openRecipeForm());
 // Import from a link: the server reads the page, then the form opens with
 // what it found so it can be checked before saving.
 let importController = null;
+// For a TikTok link whose caption the server couldn't get, the caption box
+// appears; importing again with it empty saves just the video.
+let captionAskedFor = null;
+function showCaptionField(show) {
+  $("#import-caption-field").hidden = !show;
+}
 $("#import-recipe-link").addEventListener("click", () => {
   $("#import-link-form").reset();
+  captionAskedFor = null;
+  showCaptionField(false);
   setImportStatus("");
   $("#import-link-dialog").showModal();
   $("#import-link-form").elements.url.focus();
@@ -3121,6 +3156,7 @@ $("#import-link-dialog").addEventListener("close", () => {
 $("#import-link-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const raw = event.currentTarget.elements.url.value.trim();
+  const caption = event.currentTarget.elements.caption.value.trim();
   let url;
   try {
     url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
@@ -3133,12 +3169,31 @@ $("#import-link-form").addEventListener("submit", async (event) => {
   const controller = new AbortController();
   importController = controller;
   $("#import-link-submit").disabled = true;
-  setImportStatus(`Reading ${sourceSite(url.href)}…`);
+  setImportStatus(caption ? "Reading the caption…" : `Reading ${sourceSite(url.href)}…`);
   try {
-    const { recipe } = await importRecipeFromUrl(url.href);
+    const { recipe, needsCaption } = await importRecipeFromUrl(url.href, caption);
+    if (controller.signal.aborted) return;
+    if (needsCaption && captionAskedFor !== url.href) {
+      captionAskedFor = url.href;
+      showCaptionField(true);
+      setImportStatus(
+        "TikTok didn't share this video's caption. Paste it below and press Import again, or press Import with it empty to fill in the recipe yourself while the video plays.",
+        "note",
+      );
+      $("#import-link-form").elements.caption.focus();
+      return;
+    }
+    // A cover picture from TikTok is shrunk to fit in browser storage.
+    if (recipe.image?.startsWith("data:")) {
+      try {
+        recipe.image = await photoToDataUrl(await (await fetch(recipe.image)).blob());
+      } catch {
+        recipe.image = "";
+      }
+    }
     if (controller.signal.aborted) return;
     $("#import-link-dialog").close();
-    openRecipeForm(null, { draft: { ...recipe, source: "web", sourceUrl: url.href } });
+    openRecipeForm(null, { draft: { ...recipe, source: "web", sourceUrl: recipe.sourceUrl || url.href } });
   } catch (error) {
     if (controller.signal.aborted) return;
     setImportStatus(
