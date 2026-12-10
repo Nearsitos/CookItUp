@@ -19,6 +19,7 @@ import {
   parseTikTokPage,
   parseCaption,
   canonicalTikTokUrl,
+  standardNames,
 } from './tiktokRecipe.js';
 import { createGeminiRecipeService } from './geminiRecipeService.js';
 
@@ -399,7 +400,9 @@ export function createRecipeImportService({
       calories: null,
       category: '',
     };
-    const text = String(caption || page?.caption || '').trim();
+    // Playful names ("chicken chest") become the usual ones first, so both
+    // Gemini and the caption rules see "chicken breast".
+    const text = standardNames(String(caption || page?.caption || '').trim());
     if (!text) {
       return {
         recipe: { ...base, name: '', image: '', description: '', ingredientLines: [], steps: [] },

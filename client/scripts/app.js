@@ -1419,6 +1419,34 @@ async function generateAISubstitutions() {
   }
   renderAISubstitutions();
 }
+// TikTok's embedded player refuses pages that aren't on https (Live Server
+// on 127.0.0.1 or localhost included).
+function tiktokCanEmbed() {
+  return window.location.protocol === "https:";
+}
+
+// The video's own TikTok page, for the small window.
+function tiktokWatchUrl(recipe) {
+  return /^https:\/\/www\.tiktok\.com\/@[\w.]{1,40}\/video\/\d{8,25}$/.test(recipe.sourceUrl ?? "")
+    ? recipe.sourceUrl
+    : `https://www.tiktok.com/@/video/${recipe.video.id}`;
+}
+
+// Opens a TikTok video in a small window on the right of the screen, so the
+// recipe stays readable next to it.
+document.addEventListener("click", (event) => {
+  const opener = event.target.closest("[data-open-tiktok]");
+  if (!opener) return;
+  const url = opener.dataset.openTiktok;
+  if (!/^https:\/\/www\.tiktok\.com\//.test(url)) return;
+  event.preventDefault();
+  const width = 420;
+  const height = Math.min(820, window.screen.availHeight - 40);
+  const left = Math.max(0, window.screenX + window.outerWidth - width - 16);
+  const top = Math.max(0, window.screenY + 40);
+  window.open(url, "_blank", `popup,noopener,noreferrer,width=${width},height=${height},left=${left},top=${top}`);
+});
+
 // The left side of the recipe popup: the photo with time, servings and
 // calories, or for a recipe saved from TikTok, the video in TikTok's own
 // player (the same details then sit under it so they don't cover the
@@ -1431,9 +1459,24 @@ function recipeVisualHtml(recipe, servingCount, calorieCount) {
   const servings = `<span id="photo-servings">♧ &nbsp;${recipe.mine && !recipe.servings ? "Servings not listed" : `${servingCount} servings`}</span>`;
   if (recipe.video?.provider === "tiktok" && /^\d{8,25}$/.test(recipe.video.id)) {
     const by = recipe.author ? ` from ${recipe.author}` : "";
+    const watchUrl = tiktokWatchUrl(recipe);
+    const meta = `<div class="recipe-video-meta"><span>◷ &nbsp;${time}</span>${servings}<span>♨ &nbsp;${calories}</span><a href="${escapeHtml(watchUrl)}" data-open-tiktok="${escapeHtml(watchUrl)}" target="_blank" rel="noopener noreferrer">Open in a small window ↗</a></div>`;
+    // TikTok's player only plays on a published https site. On a page
+    // served from this computer (Live Server) it shows "Watch on TikTok",
+    // so there the video opens in a small window beside the recipe instead.
+    if (!tiktokCanEmbed()) {
+      return `<div class="recipe-visual recipe-visual--video">
+        <button type="button" class="recipe-video-poster" data-open-tiktok="${escapeHtml(watchUrl)}"${recipe.image ? ` style="background-image:url('${escapeHtml(recipe.image)}')"` : ""} aria-label="${escapeHtml(`Play the TikTok video${by} in a small window`)}">
+          <span class="recipe-video-play" aria-hidden="true">▶</span>
+          <span class="recipe-video-label">Play the video</span>
+        </button>
+        <p class="recipe-video-note">TikTok only plays videos inside other sites once they're published on https, so for now it opens in a small window you can keep beside the recipe.</p>
+        ${meta}
+      </div>`;
+    }
     return `<div class="recipe-visual recipe-visual--video">
         <iframe class="recipe-video" src="https://www.tiktok.com/player/v1/${recipe.video.id}?rel=0&music_info=0&description=0&closed_caption=1" title="${escapeHtml(`TikTok video${by}: ${recipe.name}`)}" allow="fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
-        <div class="recipe-video-meta"><span>◷ &nbsp;${time}</span>${servings}<span>♨ &nbsp;${calories}</span>${recipe.sourceUrl ? `<a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">Open in TikTok ↗</a>` : ""}</div>
+        ${meta}
       </div>`;
   }
   return `<div class="recipe-visual">

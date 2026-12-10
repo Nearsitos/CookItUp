@@ -76,6 +76,29 @@ export function parseTikTokPage(html) {
   };
 }
 
+// --- Playful names -------------------------------------------------------------
+// Cooks on TikTok like joke names ("chicken chest"). These become the usual
+// grocery names so they match the pantry. Each entry: [pattern, name].
+const PLAYFUL_NAMES = [
+  [/\bchicken (?:chest|boob|titty|titties)(s?)\b/gi, 'chicken breast$1'],
+  [/\bchix\b/gi, 'chicken'],
+  [/\bground cow\b/gi, 'ground beef'],
+  [/\b(?:cow|moo) juice\b/gi, 'milk'],
+  [/\bkosher ocean\b/gi, 'kosher salt'],
+  [/\bs\s?&\s?p\b/gi, 'salt and pepper'],
+  [/\bevoo\b/gi, 'extra virgin olive oil'],
+  [/\bparm(?:y|ie)?\b/gi, 'parmesan'],
+  [/\bmozz\b/gi, 'mozzarella'],
+  [/\bspaghet(?:ti)?\b|\bsketti\b|\bpasghetti\b/gi, 'spaghetti'],
+  [/\bregiano\b/gi, 'Reggiano'],
+  [/\byukons?\b(?!\s+gold)/gi, 'Yukon gold'],
+];
+
+// Swaps playful ingredient names in a caption for the usual ones.
+export function standardNames(text) {
+  return PLAYFUL_NAMES.reduce((result, [pattern, name]) => result.replace(pattern, name), String(text ?? ''));
+}
+
 // --- Caption -> recipe ---------------------------------------------------------
 const FRACTION = '¼½¾⅓⅔⅛';
 const QTY = `(?:\\d+(?:[.,]\\d+)?(?:\\s*\\/\\s*\\d+)?|[${FRACTION}])`;

@@ -262,6 +262,7 @@ export function createGeminiRecipeService({ env = process.env, fetchImpl = fetch
         'name: the short name of the dish (no emoji, no hashtags).',
         'description: one short sentence from the caption about the dish, or an empty string.',
         'ingredients: one item per entry, with the amount first as written (for example "1/2 cup heavy cream"). Split items that are run together. Leave out garnish notes only if they are not ingredients.',
+        'If the caption uses a joke or slang name for an ingredient, write the usual grocery name (for example "chicken chest" is chicken breast).',
         'steps: only steps written in the caption, one per entry, in order, close to the caption wording. If the caption has no steps, return an empty list. Never invent steps, amounts or ingredients.',
         JSON.stringify({ caption }),
       ].join('\n\n');

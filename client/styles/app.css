@@ -5339,3 +5339,66 @@ body.sidebar-collapsed .sidebar-theme-toggle {
 #import-caption-field[hidden] {
   display: none;
 }
+
+/* While testing on this computer, TikTok won't play inside the app: a
+   poster opens the video in a small window instead. */
+.recipe-video-poster {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  background: #111 center / cover no-repeat;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.recipe-video-poster::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, #0000 30%, #000a);
+}
+
+.recipe-video-play,
+.recipe-video-label {
+  position: relative;
+}
+
+.recipe-video-play {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 999px;
+  background: #fffe;
+  color: #111;
+  font-size: 30px;
+  padding-left: 5px;
+  transition: transform 0.15s ease;
+}
+
+.recipe-video-poster:hover .recipe-video-play,
+.recipe-video-poster:focus-visible .recipe-video-play {
+  transform: scale(1.08);
+}
+
+.recipe-video-label {
+  font-size: 16px;
+  font-weight: 700;
+  text-shadow: 0 1px 6px #000c;
+}
+
+.recipe-video-note {
+  margin: 0;
+  padding: 0 14px;
+  color: #ffffffb3;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+}

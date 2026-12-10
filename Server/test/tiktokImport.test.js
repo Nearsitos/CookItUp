@@ -6,6 +6,7 @@ import {
   videoIdFromUrl,
   parseTikTokPage,
   parseCaption,
+  standardNames,
 } from '../services/tiktokRecipe.js';
 import { createRecipeImportService } from '../services/recipeImportService.js';
 import { createRecipeImportRouter } from '../routes/recipeImportRoutes.js';
@@ -98,6 +99,18 @@ describe('parseCaption', () => {
   });
 });
 
+describe('playful ingredient names', () => {
+  it('uses the usual grocery names', () => {
+    expect(standardNames('Chicken Chest (2), kosher ocean, S&P, EVOO, parm, mozz, sketti, Parmigiano Regiano, 5 Yukons potatoes, chix thighs, cow juice'))
+      .toBe('chicken breast (2), kosher salt, salt and pepper, extra virgin olive oil, parmesan, mozzarella, spaghetti, Parmigiano Reggiano, 5 Yukon gold potatoes, chicken thighs, milk');
+  });
+
+  it('leaves ordinary words alone', () => {
+    const text = 'parmesan-crusted Yukon gold potatoes, chicken breasts, sparmint, chestnut';
+    expect(standardNames(text)).toBe(text);
+  });
+});
+
 describe('importing a TikTok', () => {
   const service = (overrides = {}) =>
     createRecipeImportService({
@@ -137,6 +150,8 @@ describe('importing a TikTok', () => {
     expect(fetched).toBe(false);
     expect(pasted.needsCaption).toBe(false);
     expect(pasted.recipe.name).toBe('Chicken Gnocchi Choke Me Soup');
+    expect(pasted.recipe.ingredientLines[0]).toBe('2 chicken breast');
+    expect(pasted.recipe.ingredientLines).toContain('2 cups grated Parmigiano Reggiano');
   });
 
   it('uses Gemini when it works and falls back when it does not', async () => {
