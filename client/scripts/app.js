@@ -364,6 +364,7 @@ async function loadData() {
   state.shoppingList = loadShoppingList();
   state.mealPlan = loadMealPlan();
   state.favorites = loadFavorites();
+  migrateShoppingFavorites();
   state.accounts = loadAccounts();
   state.activeAccountId = state.accounts[0].id;
   state.profile = { name: state.accounts[0].name, role: state.accounts[0].role };
@@ -617,8 +618,11 @@ function loadFavorites() {
         recipes: Array.isArray(saved.recipes)
           ? saved.recipes.filter((id) => typeof id === "string")
           : [],
+        // Shopping favorites are saved by name too, so they stay after the
+        // item is checked off and cleared from the list. (Older saves used
+        // list item ids; migrateShoppingFavorites() turns those into names.)
         shopping: Array.isArray(saved.shopping)
-          ? saved.shopping.filter((id) => typeof id === "string")
+          ? saved.shopping.filter((entry) => typeof entry === "string" && entry.trim())
           : [],
         // Ingredients are saved by name, not inventory id, so a favorite
         // survives using an item up and adding it again later.
@@ -642,8 +646,22 @@ function saveFavorites() {
 function isFavoriteRecipe(id) {
   return state.favorites.recipes.includes(id);
 }
-function isFavoriteShopping(id) {
-  return state.favorites.shopping.includes(id);
+// Older saves stored shopping favorites as list item ids ("sl-4"): swap
+// each for the item's name, and drop ids whose item is already gone.
+function migrateShoppingFavorites() {
+  const names = [];
+  state.favorites.shopping.forEach((entry) => {
+    const item = state.shoppingList.find((listItem) => listItem.id === entry);
+    const name = item ? item.name : /^sl-/.test(entry) ? "" : entry.trim();
+    if (name && !names.some((saved) => normalized(saved) === normalized(name))) names.push(name);
+  });
+  const changed = names.join("\n") !== state.favorites.shopping.join("\n");
+  state.favorites.shopping = names;
+  if (changed) saveFavorites();
+}
+function isFavoriteShopping(name) {
+  const key = normalized(name);
+  return state.favorites.shopping.some((saved) => normalized(saved) === key);
 }
 function isFavoriteIngredient(name) {
   const key = normalized(name);
@@ -677,11 +695,13 @@ function toggleFavoriteRecipe(id) {
   renderDashboard();
   syncFavoriteRecipeButtons(id);
 }
-function toggleFavoriteShopping(id) {
+function toggleFavoriteShopping(name) {
+  const key = normalized(name);
+  if (!key) return;
   const list = state.favorites.shopping;
-  const index = list.indexOf(id);
+  const index = list.findIndex((saved) => normalized(saved) === key);
   if (index >= 0) list.splice(index, 1);
-  else list.push(id);
+  else list.push(name.trim());
   saveFavorites();
   renderShoppingList();
   renderFavorites();
@@ -707,9 +727,26 @@ function favoriteIngredientButton(name, className = "favorite-toggle") {
   const active = isFavoriteIngredient(name);
   return `<button type="button" class="${className}${active ? " is-favorite" : ""}" data-favorite-ingredient="${escapeHtml(name)}" aria-pressed="${active}" aria-label="${active ? `Remove ${escapeHtml(name)} from favorites` : `Add ${escapeHtml(name)} to favorites`}" title="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
 }
-function favoriteShoppingButton(id) {
-  const active = isFavoriteShopping(id);
-  return `<button type="button" class="favorite-toggle${active ? " is-favorite" : ""}" data-favorite-shopping="${escapeHtml(id)}" aria-pressed="${active}" aria-label="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
+function favoriteShoppingButton(name) {
+  const active = isFavoriteShopping(name);
+  return `<button type="button" class="favorite-toggle${active ? " is-favorite" : ""}" data-favorite-shopping="${escapeHtml(name)}" aria-pressed="${active}" aria-label="${active ? `Remove ${escapeHtml(name)} from favorites` : `Add ${escapeHtml(name)} to favorites`}">${active ? "♥" : "♡"}</button>`;
+}
+// A favorite shopping item, listed whether or not it's on the list right now,
+// with one tap to put it (back) on the list.
+function favoriteShoppingRowHtml(name) {
+  const item = state.shoppingList.find((listItem) => normalized(listItem.name) === normalized(name));
+  const onList = item && !item.checked;
+  const status = !item ? "Not on your list" : item.checked ? "Checked off on your list" : "On your list";
+  return `
+    <li class="shopping-row favorite-ingredient-row${onList ? "" : " is-out"}">
+      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(name)}</span>
+      <div class="shopping-row-body">
+        <strong>${escapeHtml(name)}</strong>
+        <span class="shopping-row-meta">${escapeHtml(status)}</span>
+      </div>
+      <button type="button" class="button secondary favorite-ingredient-shop" data-add-shopping-name="${escapeHtml(name)}" data-add-shopping-source="manual" ${onList ? "disabled" : ""}>${onList ? "✓ On list" : "＋ Shopping list"}</button>
+      ${favoriteShoppingButton(name)}
+    </li>`;
 }
 function findRecipeById(id) {
   return (
@@ -1626,7 +1663,7 @@ function shoppingRowHtml(item) {
         <strong>${escapeHtml(item.name)}</strong>
         ${item.note ? `<span class="shopping-row-meta">${escapeHtml(item.note)}</span>` : ""}
       </div>
-      ${favoriteShoppingButton(item.id)}
+      ${favoriteShoppingButton(item.name)}
     </li>`;
 }
 function renderShoppingList() {
@@ -1647,23 +1684,13 @@ function renderShoppingList() {
 // The collapsible "Your favorites" section under the shopping list: favorite
 // ingredients (one tap to put them on the list) and favorite list items.
 function renderShoppingFavorites() {
+  // An item favorited both ways is listed once, as an ingredient.
   const ingredientKeys = new Set(state.favorites.ingredients.map(normalized));
-  const shoppingItems = state.favorites.shopping
-    .map((id) => state.shoppingList.find((item) => item.id === id))
-    .filter((item) => item && !ingredientKeys.has(normalized(item.name)));
   const rows = [
     ...state.favorites.ingredients.map(favoriteIngredientRowHtml),
-    ...shoppingItems.map(
-      (item) => `
-    <li class="shopping-row favorite-ingredient-row">
-      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(item.name)}</span>
-      <div class="shopping-row-body">
-        <strong>${escapeHtml(item.name)}</strong>
-        <span class="shopping-row-meta">${item.checked ? "Checked off on your list" : "On your list"}</span>
-      </div>
-      ${favoriteShoppingButton(item.id)}
-    </li>`,
-    ),
+    ...state.favorites.shopping
+      .filter((name) => !ingredientKeys.has(normalized(name)))
+      .map(favoriteShoppingRowHtml),
   ];
   $("#shopping-favorites-count").textContent = rows.length;
   $("#shopping-favorite-list").innerHTML = rows.length
@@ -1812,11 +1839,8 @@ function renderFavorites() {
   }
   const shoppingList = $("#favorite-shopping-list");
   if (shoppingList) {
-    const items = state.favorites.shopping
-      .map((id) => state.shoppingList.find((item) => item.id === id))
-      .filter(Boolean);
-    shoppingList.innerHTML = items.length
-      ? items.map(shoppingRowHtml).join("")
+    shoppingList.innerHTML = state.favorites.shopping.length
+      ? state.favorites.shopping.map(favoriteShoppingRowHtml).join("")
       : '<li class="shopping-empty">No favorite shopping items yet.</li>';
   }
 }
@@ -2503,7 +2527,18 @@ document.addEventListener("click", (event) => {
   const addShoppingByName = event.target.closest("[data-add-shopping-name]");
   if (addShoppingByName) {
     const name = addShoppingByName.dataset.addShoppingName;
-    const added = addToShoppingList(name, "From your favorites", "pantry");
+    // Already on the list but checked off: put it back instead of adding twice.
+    const existing = state.shoppingList.find((item) => normalized(item.name) === normalized(name));
+    let added = false;
+    if (existing?.checked) {
+      existing.checked = false;
+      saveShoppingList();
+      added = true;
+    } else if (!existing) {
+      added = addShoppingByName.dataset.addShoppingSource === "manual"
+        ? addToShoppingList(name, "", "manual")
+        : addToShoppingList(name, "From your favorites", "pantry");
+    }
     renderShoppingList();
     renderFavorites();
     renderDashboard();
