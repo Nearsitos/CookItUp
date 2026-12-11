@@ -6285,3 +6285,26 @@ body.sidebar-collapsed .sidebar-theme-toggle {
   border-top: 1px solid var(--line);
   margin: 0;
 }
+
+/* --- Recipes that use up food expiring soon ------------------------------ */
+
+.recipe-body p.recipe-expiring,
+.featured-copy .recipe-expiring {
+  display: inline-block;
+  margin: 2px 0 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--yellow);
+  color: var(--yellow-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  min-height: 0;
+}
+
+/* In the dashboard suggestion it sits in the tag row, so no extra height. */
+.featured-kickers .recipe-expiring {
+  margin: 0;
+  padding: 2px 8px;
+  font-size: 11px;
+}

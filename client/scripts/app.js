@@ -23,6 +23,12 @@ import { createRecipeStore } from "./recipeStore.js";
 import { categoryOptions, filterRecipes } from "./recipeFiltering.js";
 import { scaleQuantity, formatAmount } from "./utils/servings.js";
 import {
+  expiringItemsUsed,
+  compareExpiringUse,
+  expiringUseLabel,
+  promotedExpiring,
+} from "./utils/expiringFirst.js";
+import {
   getRecipeSubstitutions,
   suggestRecipes,
   importRecipeFromUrl,
@@ -1203,17 +1209,25 @@ function recipeMetricLabel(value, label, unit) {
 }
 // Every recipe, with its pantry match and dietary check. Recipes that fit the
 // user's preferences come first, then diet conflicts, then allergen hits.
+// Within each group, recipes that use up food expiring in the next 3 days
+// come first (soonest first) if you have at least half their ingredients,
+// then the best pantry match.
 function rankedRecipes() {
   return [...state.recipes]
-    .map((recipe) => ({
-      recipe,
-      ...recipeMatch(recipe),
-      diet: checkRecipe(recipe, state.prefs),
-    }))
+    .map((recipe) => {
+      const match = recipeMatch(recipe);
+      return {
+        recipe,
+        ...match,
+        expiring: expiringItemsUsed(match.hits, state.inventory),
+        diet: checkRecipe(recipe, state.prefs),
+      };
+    })
     .sort(
       (a, b) =>
         Number(a.diet.hidden) - Number(b.diet.hidden) ||
         Number(a.diet.flagged) - Number(b.diet.flagged) ||
+        compareExpiringUse(promotedExpiring(a), promotedExpiring(b)) ||
         b.percent - a.percent ||
         a.missing - b.missing ||
         compareRecipeTime(a.recipe.time, b.recipe.time),
@@ -1358,7 +1372,7 @@ function renderHeroCarousel() {
         <article class="featured-recipe featured-recipe--suggested">
           <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${escapeHtml(image)}')"></div>
           <div class="featured-copy">
-            <div class="featured-kickers"><span class="pantry-match">${suggested.recipe.ingredients.length ? `${suggested.percent}% PANTRY MATCH` : "NO INGREDIENT LIST"}</span><span>A suggestion</span>${dietFlagsHtml(suggested.diet)}</div>
+            <div class="featured-kickers"><span class="pantry-match">${suggested.recipe.ingredients.length ? `${suggested.percent}% PANTRY MATCH` : "NO INGREDIENT LIST"}</span><span>A suggestion</span>${suggested.expiring.length ? `<span class="recipe-expiring">⏳ ${escapeHtml(expiringUseLabel(suggested.expiring))}</span>` : ""}${dietFlagsHtml(suggested.diet)}</div>
             <h2>${escapeHtml(suggested.recipe.name)}</h2>
             <p class="ingredient-caption">KEY INGREDIENTS FROM YOUR PANTRY:</p>
             <p class="featured-ingredients">${suggested.recipe.ingredients.length ? suggested.recipe.ingredients.map(escapeHtml).join(", ") : "No ingredients are listed for this recipe."}</p>
@@ -1822,11 +1836,15 @@ function renderFavorites() {
     const entries = state.favorites.recipes
       .map(findRecipeById)
       .filter(Boolean)
-      .map((recipe) => ({
-        recipe,
-        ...recipeMatch(recipe),
-        diet: checkRecipe(recipe, state.prefs),
-      }));
+      .map((recipe) => {
+        const match = recipeMatch(recipe);
+        return {
+          recipe,
+          ...match,
+          expiring: expiringItemsUsed(match.hits, state.inventory),
+          diet: checkRecipe(recipe, state.prefs),
+        };
+      });
     recipeGrid.innerHTML = entries.length
       ? entries.map(recipeCardHtml).join("")
       : '<div class="recipe-state"><strong>No favorite recipes yet.</strong><p>Tap the ♡ on any recipe to save it here.</p></div>';
@@ -1888,7 +1906,7 @@ function renderRecipes() {
     ? matching
     : matching.filter((item) => item.diet.fits);
   $("#match-caption").textContent =
-    `${recipes.length} recipe${recipes.length === 1 ? "" : "s"} · sorted by pantry match${preferenceCount() ? " and your preferences" : ""}`;
+    `${recipes.length} recipe${recipes.length === 1 ? "" : "s"} · ${recipes.some((item) => item.expiring.length) ? "food expiring soon first, then pantry match" : "sorted by pantry match"}${preferenceCount() ? " and your preferences" : ""}`;
   renderRecipeNotice(outside);
   $("#recipe-grid").innerHTML =
     recipes.map(recipeCardHtml).join("") ||
@@ -2070,8 +2088,8 @@ function recipeVisualHtml(recipe, servingCount, calorieCount) {
 }
 
 // Shared recipe-card markup for the Recipes grid and the Favorites page.
-function recipeCardHtml({ recipe, hits, missing, diet }) {
-  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80")}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}${recipe.mine ? `<button type="button" class="recipe-edit" data-edit-my-recipe="${escapeHtml(recipe.id)}" aria-label="Edit ${escapeHtml(recipe.name)}">✎ Edit</button>` : ""}</div><div class="recipe-body">${recipe.mine ? `<span class="recipe-mine">${recipe.source === "web" ? `From ${escapeHtml(recipe.author || sourceSite(recipe.sourceUrl))}` : "Your recipe"}</span>` : ""}<h3 title="${escapeHtml(recipe.name)}">${escapeHtml(recipe.name)}</h3><p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
+function recipeCardHtml({ recipe, hits, missing, diet, expiring = [] }) {
+  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80")}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}${recipe.mine ? `<button type="button" class="recipe-edit" data-edit-my-recipe="${escapeHtml(recipe.id)}" aria-label="Edit ${escapeHtml(recipe.name)}">✎ Edit</button>` : ""}</div><div class="recipe-body">${recipe.mine ? `<span class="recipe-mine">${recipe.source === "web" ? `From ${escapeHtml(recipe.author || sourceSite(recipe.sourceUrl))}` : "Your recipe"}</span>` : ""}<h3 title="${escapeHtml(recipe.name)}">${escapeHtml(recipe.name)}</h3>${expiring.length ? `<p class="recipe-expiring">⏳ ${escapeHtml(expiringUseLabel(expiring))}</p>` : ""}<p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
 }
 // The strip above the recipe grid: what's filtered, and the show/hide option.
 function renderRecipeNotice(outside) {
@@ -3717,7 +3735,15 @@ function renderMyRecipes() {
     : `Save your own recipes or ones from the web. They're kept in ${state.profile.name}'s profile.`;
   $("#save-recipe-file").disabled = mine.length === 0;
   list.innerHTML = mine
-    .map((recipe) => recipeCardHtml({ recipe, ...recipeMatch(recipe), diet: checkRecipe(recipe, state.prefs) }))
+    .map((recipe) => {
+      const match = recipeMatch(recipe);
+      return recipeCardHtml({
+        recipe,
+        ...match,
+        expiring: expiringItemsUsed(match.hits, state.inventory),
+        diet: checkRecipe(recipe, state.prefs),
+      });
+    })
     .join("");
 }
 
