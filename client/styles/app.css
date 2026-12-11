@@ -6308,3 +6308,128 @@ body.sidebar-collapsed .sidebar-theme-toggle {
   padding: 2px 8px;
   font-size: 11px;
 }
+
+/* --- Custom ("Something else?") allergies ------------------------------- */
+/* Matches the allergy chips above: same surface, border and red when set. */
+
+.custom-allergy-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.custom-allergy-form label {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.custom-allergy-row {
+  display: flex;
+  gap: 8px;
+  max-width: 520px;
+}
+
+.custom-allergy-row input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font:
+    14px "DM Sans",
+    sans-serif;
+  transition: border-color 0.15s;
+}
+
+.custom-allergy-row input::placeholder {
+  color: var(--muted-2);
+}
+
+.custom-allergy-row input:hover {
+  border-color: var(--accent-border);
+}
+
+.custom-allergy-row input:focus-visible {
+  border-color: var(--accent-border);
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.custom-allergy-row .button {
+  flex: none;
+  height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+}
+
+.custom-allergy-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-2);
+}
+
+.custom-allergy-hint--success {
+  color: var(--green);
+}
+
+.custom-allergy-hint--error {
+  color: var(--danger);
+}
+
+.custom-allergy-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.custom-allergy-list:empty {
+  display: none;
+}
+
+.custom-allergy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 5px 5px 14px;
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.custom-allergy-remove {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.custom-allergy-remove:hover,
+.custom-allergy-remove:focus-visible {
+  background: var(--danger);
+  color: #fff;
+}
+
+@media (max-width: 560px) {
+  .custom-allergy-row {
+    max-width: none;
+  }
+}
