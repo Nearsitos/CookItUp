@@ -14,6 +14,7 @@ import {
   CUSTOM_ALLERGY_LIMIT,
   checkRecipe,
   dietLabel,
+  matchesCustomAllergy,
   emptyPreferences,
 } from "./dietary.js";
 import { getDataMode } from "./config.js";
@@ -135,7 +136,7 @@ const state = {
   profile: { name: "Christopher Rubio", role: "Household Manager" },
   shoppingList: [],
   mealPlan: {},
-  favorites: { recipes: [], shopping: [] },
+  favorites: { recipes: [], shopping: [], ingredients: [] },
 };
 const preferencesKey = "cookitup-preferences";
 const profileKey = "cookitup-profile";
@@ -143,17 +144,17 @@ const accountsKey = "cookitup-accounts";
 const shoppingListKey = "cookitup-shopping-list";
 const mealPlanKey = "cookitup-meal-plan";
 const favoritesKey = "cookitup-favorites";
-// The week the meal plan page offers — a recipe id (or null) per day.
-const mealPlanDays = [
-  { key: "mon", label: "Today · Mon" },
-  { key: "tue", label: "Tue" },
-  { key: "wed", label: "Wed" },
-  { key: "thu", label: "Thu" },
-  { key: "fri", label: "Fri" },
-  { key: "sat", label: "Sat" },
-  { key: "sun", label: "Sun" },
+// The meal plan is keyed by local calendar date:
+// { "2026-12-10": { breakfast: id|null, lunch: id|null, dinner: id|null } }.
+const mealPlanMeals = [
+  { key: "breakfast", label: "Breakfast", icon: "☀" },
+  { key: "lunch", label: "Lunch", icon: "◐" },
+  { key: "dinner", label: "Dinner", icon: "☾" },
 ];
-const fallbackMealPlan = { mon: "tomato-feta-salad", tue: "lemon-yogurt-pasta" };
+// How far ahead the calendar strip reaches, and how many days count as "this week".
+const MEALPLAN_RANGE_DAYS = 28;
+const MEALPLAN_WEEK_DAYS = 7;
+const weekdayKeys = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const inventoryCategories = [
   "Meats & Protein",
   "Greens",
@@ -504,14 +505,102 @@ function saveShoppingList() {
     /* The shopping list still works for this session without browser storage. */
   }
 }
+// --- Meal plan dates (local time, YYYY-MM-DD) -------------------------------
+function localISO(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+function dateFromISO(iso) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+function todayISO() {
+  return localISO(new Date());
+}
+function addDaysISO(iso, days) {
+  const date = dateFromISO(iso);
+  date.setDate(date.getDate() + days);
+  return localISO(date);
+}
+// Today and the days after it, as ISO dates.
+function upcomingDates(count) {
+  const today = todayISO();
+  return Array.from({ length: count }, (_, index) => addDaysISO(today, index));
+}
+function isTodayISO(iso) {
+  return iso === todayISO();
+}
+// "Today", "Tomorrow", or e.g. "Fri, Dec 11".
+function relativeDayLabel(iso) {
+  if (isTodayISO(iso)) return "Today";
+  if (iso === addDaysISO(todayISO(), 1)) return "Tomorrow";
+  return dateFromISO(iso).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+function longDayLabel(iso) {
+  return dateFromISO(iso).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+}
+function emptyMealDay() {
+  return Object.fromEntries(mealPlanMeals.map(({ key }) => [key, null]));
+}
+function normalizeMealDay(value) {
+  const day = emptyMealDay();
+  // Plans saved before meals existed held a single recipe id per day.
+  if (typeof value === "string") day.dinner = value;
+  else mealPlanMeals.forEach(({ key }) => {
+    if (typeof value?.[key] === "string") day[key] = value[key];
+  });
+  return day;
+}
+// Older plans were keyed by weekday ("mon"…"sun"); those move to the next
+// matching date from today. Days more than two weeks past are dropped.
+function normalizeMealPlan(raw) {
+  const plan = {};
+  const oldest = addDaysISO(todayISO(), -14);
+  Object.entries(raw || {}).forEach(([key, value]) => {
+    let iso = null;
+    if (isISODate(key)) iso = key;
+    else if (weekdayKeys.includes(key)) {
+      const offset = (weekdayKeys.indexOf(key) - new Date().getDay() + 7) % 7;
+      iso = addDaysISO(todayISO(), offset);
+    }
+    if (!iso || iso < oldest) return;
+    const day = normalizeMealDay(value);
+    if (mealPlanMeals.some(({ key: meal }) => day[meal])) plan[iso] = day;
+  });
+  return plan;
+}
 function loadMealPlan() {
   try {
     const saved = JSON.parse(localStorage.getItem(mealPlanKey));
-    if (saved && typeof saved === "object") return saved;
+    if (saved && typeof saved === "object") return normalizeMealPlan(saved);
   } catch {
     /* fall through to the sample plan below */
   }
-  return { ...fallbackMealPlan };
+  const today = todayISO();
+  return normalizeMealPlan({
+    [today]: { dinner: "tomato-feta-salad" },
+    [addDaysISO(today, 1)]: { lunch: "lemon-yogurt-pasta" },
+  });
+}
+function plannedRecipe(iso, mealKey) {
+  return findRecipeById(state.mealPlan[iso]?.[mealKey]);
+}
+// Recipe ids planned from today over the next `days` days.
+function plannedRecipeIds(days = MEALPLAN_WEEK_DAYS) {
+  return upcomingDates(days).flatMap((iso) =>
+    mealPlanMeals.map(({ key }) => state.mealPlan[iso]?.[key]).filter(Boolean),
+  );
+}
+function mealPlanMeal(mealKey) {
+  return mealPlanMeals.find((meal) => meal.key === mealKey);
 }
 function saveMealPlan() {
   try {
@@ -531,12 +620,17 @@ function loadFavorites() {
         shopping: Array.isArray(saved.shopping)
           ? saved.shopping.filter((id) => typeof id === "string")
           : [],
+        // Ingredients are saved by name, not inventory id, so a favorite
+        // survives using an item up and adding it again later.
+        ingredients: Array.isArray(saved.ingredients)
+          ? saved.ingredients.filter((name) => typeof name === "string" && name.trim())
+          : [],
       };
     }
   } catch {
     /* fall through to empty favorites */
   }
-  return { recipes: [], shopping: [] };
+  return { recipes: [], shopping: [], ingredients: [] };
 }
 function saveFavorites() {
   try {
@@ -551,6 +645,27 @@ function isFavoriteRecipe(id) {
 function isFavoriteShopping(id) {
   return state.favorites.shopping.includes(id);
 }
+function isFavoriteIngredient(name) {
+  const key = normalized(name);
+  return state.favorites.ingredients.some((saved) => normalized(saved) === key);
+}
+function toggleFavoriteIngredient(name) {
+  const key = normalized(name);
+  if (!key) return;
+  const list = state.favorites.ingredients;
+  const index = list.findIndex((saved) => normalized(saved) === key);
+  if (index >= 0) list.splice(index, 1);
+  else list.push(name.trim());
+  saveFavorites();
+  renderInventory();
+  renderShoppingList();
+  renderFavorites();
+  renderDashboard();
+}
+function favoriteCount() {
+  const { recipes, shopping, ingredients } = state.favorites;
+  return recipes.length + shopping.length + ingredients.length;
+}
 function toggleFavoriteRecipe(id) {
   const list = state.favorites.recipes;
   const index = list.indexOf(id);
@@ -559,6 +674,7 @@ function toggleFavoriteRecipe(id) {
   saveFavorites();
   renderRecipes();
   renderFavorites();
+  renderDashboard();
   syncFavoriteRecipeButtons(id);
 }
 function toggleFavoriteShopping(id) {
@@ -569,6 +685,7 @@ function toggleFavoriteShopping(id) {
   saveFavorites();
   renderShoppingList();
   renderFavorites();
+  renderDashboard();
 }
 // The recipe detail dialog isn't rebuilt by renderRecipes()/renderFavorites(),
 // so its own heart button (if open) needs its state nudged separately.
@@ -585,6 +702,10 @@ function syncFavoriteRecipeButtons(id) {
 function favoriteRecipeButton(id, className = "recipe-favorite") {
   const active = isFavoriteRecipe(id);
   return `<button type="button" class="${className}${active ? " is-favorite" : ""}" data-favorite-recipe="${escapeHtml(id)}" aria-pressed="${active}" aria-label="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
+}
+function favoriteIngredientButton(name, className = "favorite-toggle") {
+  const active = isFavoriteIngredient(name);
+  return `<button type="button" class="${className}${active ? " is-favorite" : ""}" data-favorite-ingredient="${escapeHtml(name)}" aria-pressed="${active}" aria-label="${active ? `Remove ${escapeHtml(name)} from favorites` : `Add ${escapeHtml(name)} to favorites`}" title="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
 }
 function favoriteShoppingButton(id) {
   const active = isFavoriteShopping(id);
@@ -616,14 +737,14 @@ function addToShoppingList(name, note, source) {
 // Compares each planned meal's ingredients against what's in stock, and adds
 // anything missing (or out of stock) to the shopping list.
 function addMissingFromMealPlan() {
-  const plannedRecipeIds = Object.values(state.mealPlan).filter(Boolean);
-  if (!plannedRecipeIds.length) {
-    showToast("Plan a meal first to generate a shopping list.");
+  const plannedIds = plannedRecipeIds();
+  if (!plannedIds.length) {
+    showToast("Plan a meal in the next 7 days to generate a shopping list.");
     return;
   }
   const inStock = availableNames();
   const missing = new Map();
-  plannedRecipeIds.forEach((recipeId) => {
+  plannedIds.forEach((recipeId) => {
     const recipe = findRecipeById(recipeId);
     recipe?.ingredients.forEach((ingredient) => {
       const key = normalized(ingredient);
@@ -639,46 +760,339 @@ function addMissingFromMealPlan() {
   showToast(
     added
       ? `Added ${added} ingredient${added === 1 ? "" : "s"} to your shopping list.`
-      : "Your pantry already has everything for this week.",
+      : "Your pantry already has everything for the next 7 days.",
   );
 }
 // Lets the recipe dialog slot the currently open recipe into a day. Shows
 // what each day already holds so picking one makes it clear it'll be replaced.
-function openMealPlanPicker() {
-  if (!openRecipeId) return;
-  $("#mealplan-day-picker").innerHTML = mealPlanDays
-    .map((day) => {
-      const current = findRecipeById(state.mealPlan[day.key]);
-      const status = current ? `Replace "${current.name}"` : "Empty";
-      return `<button type="button" class="mealplan-day-pick" data-mealplan-day="${day.key}">
-        <strong>${escapeHtml(day.label)}</strong><span>${escapeHtml(status)}</span>
-      </button>`;
-    })
-    .join("");
-  $("#mealplan-pick-dialog").showModal();
+// --- From the recipe dialog: choose a meal, then a day. ----------------------
+let mealPickMeal = "dinner";
+// "Add to meal plan" steps: pick a day → pick a meal → done.
+let mealPickDay = null;
+let mealPickDone = false;
+function guessMeal(recipe) {
+  const text = normalized(`${recipe.category} ${recipe.name}`);
+  if (/\b(breakfast|brunch|omelet|omelette|pancakes?|toast|oats|oatmeal|granola|smoothie)\b/.test(text))
+    return "breakfast";
+  if (/\b(lunch|salad|sandwich|wrap|soup)\b/.test(text)) return "lunch";
+  return "dinner";
 }
-function assignMealPlanDay(dayKey) {
+function openMealPlanPicker() {
   const recipe = findRecipeById(openRecipeId);
   if (!recipe) return;
-  state.mealPlan[dayKey] = openRecipeId;
-  saveMealPlan();
-  $("#mealplan-pick-dialog").close();
-  renderMealPlan();
-  renderDashboard();
-  const day = mealPlanDays.find((candidate) => candidate.key === dayKey);
-  showToast(`${recipe.name} added to ${day.label.replace("Today · ", "")}.`);
+  mealPickMeal = guessMeal(recipe);
+  mealPickDay = null;
+  mealPickDone = false;
+  $("#mealplan-pick-recipe").textContent = recipe.name;
+  renderMealPlanPicker();
+  $("#mealplan-pick-dialog").showModal();
 }
-function removeMealPlanDay(dayKey) {
-  state.mealPlan[dayKey] = null;
+function mealPickStep(number, text) {
+  return `<p class="mealplan-pick-step"><span>${number}</span> ${text}</p>`;
+}
+function renderMealPlanPicker() {
+  const body = $("#mealplan-pick-body");
+  const actions = $("#mealplan-pick-actions");
+  const recipe = findRecipeById(openRecipeId);
+  const cancel = `<button type="submit" class="button secondary" value="cancel">Cancel</button>`;
+
+  // Step 3: added.
+  if (mealPickDone && recipe && mealPickDay) {
+    const meal = mealPlanMeal(mealPickMeal);
+    body.innerHTML = `<div class="mealplan-pick-done">
+      <span class="mealplan-pick-done-icon" aria-hidden="true">✓</span>
+      <h3>Added to your meal plan</h3>
+      <p><strong>${escapeHtml(recipe.name)}</strong></p>
+      <p>${escapeHtml(longDayLabel(mealPickDay))} · ${meal.icon} ${escapeHtml(meal.label)}</p>
+    </div>`;
+    actions.innerHTML = `<button type="submit" class="button secondary" value="done">Done</button>
+      <button type="button" class="button primary" data-mealplan-pick-view>View meal plan</button>`;
+    actions.querySelector("[data-mealplan-pick-view]").focus();
+    return;
+  }
+
+  // Step 2: which meal on that day.
+  if (mealPickDay) {
+    body.innerHTML = `${mealPickStep(2, `Which meal on ${escapeHtml(longDayLabel(mealPickDay))}?`)}
+      <div class="mealplan-meal-picker">
+        ${mealPlanMeals
+          .map((meal) => {
+            const current = plannedRecipe(mealPickDay, meal.key);
+            const status = current
+              ? current.id === openRecipeId
+                ? "Already planned"
+                : `Replaces “${current.name}”`
+              : "Open";
+            return `<button type="button" class="mealplan-meal-pick${current ? " is-taken" : ""}${meal.key === mealPickMeal ? " is-suggested" : ""}" data-mealplan-pick-meal="${meal.key}">
+              <span class="mealplan-meal-pick-icon" aria-hidden="true">${meal.icon}</span>
+              <strong>${escapeHtml(meal.label)}</strong>
+              <span>${escapeHtml(status)}</span>
+              ${meal.key === mealPickMeal ? `<em>Suggested</em>` : ""}
+            </button>`;
+          })
+          .join("")}
+      </div>`;
+    actions.innerHTML = `<button type="button" class="button secondary" data-mealplan-pick-back>‹ Back</button>${cancel}`;
+    return;
+  }
+
+  // Step 1: which day.
+  body.innerHTML = `${mealPickStep(1, "Pick a day")}
+    <div class="mealplan-day-picker">
+      ${upcomingDates(14)
+        .map((iso) => {
+          const planned = mealPlanMeals.filter((meal) => plannedRecipe(iso, meal.key));
+          const hasThis = mealPlanMeals.some((meal) => state.mealPlan[iso]?.[meal.key] === openRecipeId);
+          const status = hasThis
+            ? "Already has this recipe"
+            : planned.length === 3
+              ? "All 3 meals planned"
+              : planned.length
+                ? `${planned.length} of 3 meals planned`
+                : "Nothing planned";
+          const label = relativeDayLabel(iso);
+          return `<button type="button" class="mealplan-day-pick${planned.length === 3 ? " is-taken" : ""}" data-mealplan-day="${iso}">
+            <strong>${escapeHtml(label)}${label === "Tomorrow" ? ` <small>${escapeHtml(dateFromISO(iso).toLocaleDateString("en-US", { weekday: "long" }))}</small>` : ""}</strong>
+            <span class="mealplan-day-pick-meta">
+              <span class="mealplan-day-pick-dots" aria-hidden="true">${mealPlanMeals
+                .map((meal) => `<i class="mealplan-dot mealplan-dot--${meal.key}${plannedRecipe(iso, meal.key) ? " is-planned" : ""}"></i>`)
+                .join("")}</span>
+              <span>${escapeHtml(status)}</span>
+              <span class="mealplan-day-pick-arrow" aria-hidden="true">›</span>
+            </span>
+          </button>`;
+        })
+        .join("")}
+    </div>`;
+  actions.innerHTML = cancel;
+}
+function assignMealPlanSlot(iso, mealKey, recipeId, { quiet = false } = {}) {
+  const recipe = findRecipeById(recipeId);
+  const meal = mealPlanMeal(mealKey);
+  if (!recipe || !meal || !isISODate(iso)) return;
+  state.mealPlan[iso] = { ...emptyMealDay(), ...state.mealPlan[iso], [mealKey]: recipeId };
+  saveMealPlan();
+  // Show the day that just changed.
+  selectedMealDate = iso;
+  renderMealPlan({ revealSelected: true });
+  renderDashboard();
+  if (!quiet)
+    showToast(`${recipe.name} added to ${relativeDayLabel(iso)} · ${meal.label.toLowerCase()}.`);
+}
+function removeMealPlanSlot(iso, mealKey) {
+  if (!state.mealPlan[iso]) return;
+  state.mealPlan[iso][mealKey] = null;
+  if (mealPlanMeals.every(({ key }) => !state.mealPlan[iso][key])) delete state.mealPlan[iso];
   saveMealPlan();
   renderMealPlan();
   renderDashboard();
+}
+
+// --- Plan a meal: choose day + meal, browse recipes, preview, then add. ------
+// Opened from the "Plan a meal" button and from an empty slot (pre-filled).
+let recipePickTarget = null; // { day: ISO date, meal }
+let recipePreviewId = null; // recipe shown in the preview step, if any
+function openRecipePicker(iso, mealKey) {
+  if (!mealPlanMeal(mealKey) || !isISODate(iso)) return;
+  recipePickTarget = { day: iso, meal: mealKey };
+  recipePreviewId = null;
+  recipePickMonth = iso.slice(0, 7);
+  recipePickCalOpen = false;
+  $("#recipe-pick-search").value = "";
+  renderRecipePicker();
+  $("#recipe-pick-dialog").showModal();
+  $("#recipe-pick-search").focus();
+}
+function renderRecipePicker() {
+  if (!recipePickTarget) return;
+  const { day, meal } = recipePickTarget;
+  const mealInfo = mealPlanMeal(meal);
+  renderRecipePickCalendar();
+  $("#recipe-pick-meals").innerHTML = mealPlanMeals
+    .map(
+      (item) =>
+        `<button type="button" class="meal-tab${item.key === meal ? " is-active" : ""}" data-recipe-pick-meal="${item.key}" aria-pressed="${item.key === meal}"><span aria-hidden="true">${item.icon}</span> ${item.label}</button>`,
+    )
+    .join("");
+  const current = plannedRecipe(day, meal);
+  $("#recipe-pick-slot").innerHTML = current
+    ? `<span class="recipe-pick-slot-taken">Currently “${escapeHtml(current.name)}” — adding will replace it.</span>`
+    : ["Today", "Tomorrow"].includes(relativeDayLabel(day))
+      ? `${relativeDayLabel(day)}'s ${mealInfo.label.toLowerCase()} is open.`
+      : `${mealInfo.label} on ${escapeHtml(relativeDayLabel(day))} is open.`;
+
+  const previewing = Boolean(recipePreviewId && findRecipeById(recipePreviewId));
+  $("#recipe-pick-browse").hidden = previewing;
+  $("#recipe-pick-preview").hidden = !previewing;
+  const addLabel = `Add to ${mealInfo.label.toLowerCase()} · ${relativeDayLabel(day)}`;
+  if (previewing) {
+    $("#recipe-pick-title").textContent = "Check the recipe";
+    $("#recipe-pick-preview").innerHTML = recipePreviewHtml(findRecipeById(recipePreviewId));
+    $("#recipe-pick-actions").innerHTML = `
+      <button type="button" class="button secondary" data-recipe-pick-back>‹ Back</button>
+      <button type="button" class="button primary" data-recipe-pick-confirm>${escapeHtml(addLabel)}</button>`;
+    return;
+  }
+  $("#recipe-pick-title").textContent = "Pick a recipe";
+  $("#recipe-pick-actions").innerHTML =
+    '<button type="submit" class="button secondary" value="cancel">Cancel</button>';
+  renderRecipePickList();
+}
+// A small month calendar for choosing the day. Days from today through the
+// planning range can be picked; a dot marks days whose chosen meal is taken.
+let recipePickMonth = ""; // "YYYY-MM" currently shown
+let recipePickCalOpen = false; // the calendar opens from the date button
+function renderRecipePickCalendar() {
+  const { day, meal } = recipePickTarget;
+  const dateLabel = ["Today", "Tomorrow"].includes(relativeDayLabel(day))
+    ? `${relativeDayLabel(day)} · ${dateFromISO(day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`
+    : longDayLabel(day);
+  const toggle = `<button type="button" class="pick-cal-toggle${recipePickCalOpen ? " is-open" : ""}" data-recipe-pick-cal-toggle aria-expanded="${recipePickCalOpen}" aria-controls="recipe-pick-cal-panel">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
+      <span class="pick-cal-toggle-label"><small>Day</small>${escapeHtml(dateLabel)}</span>
+      <span class="pick-cal-toggle-hint">${recipePickCalOpen ? "Close" : "Change"}</span>
+    </button>`;
+  if (!recipePickCalOpen) {
+    $("#recipe-pick-cal").innerHTML = toggle;
+    return;
+  }
+  const first = todayISO();
+  const last = addDaysISO(first, MEALPLAN_RANGE_DAYS - 1);
+  const [year, month] = recipePickMonth.split("-").map(Number);
+  const start = new Date(year, month - 1, 1);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const offset = (start.getDay() + 6) % 7; // Monday-first weeks
+  const monthLabel = start.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const canPrev = `${recipePickMonth}-01` > first;
+  const canNext = localISO(new Date(year, month, 1)) <= last;
+  const cells = [];
+  for (let i = 0; i < offset; i += 1) cells.push('<span class="pick-cal-blank"></span>');
+  for (let date = 1; date <= daysInMonth; date += 1) {
+    const iso = localISO(new Date(year, month - 1, date));
+    const inRange = iso >= first && iso <= last;
+    const taken = Boolean(state.mealPlan[iso]?.[meal]);
+    const classes = [
+      "pick-cal-day",
+      iso === day ? "is-selected" : "",
+      isTodayISO(iso) ? "is-today" : "",
+      taken ? "is-taken" : "",
+    ].filter(Boolean).join(" ");
+    cells.push(
+      `<button type="button" class="${classes}" data-recipe-pick-day="${iso}" ${inRange ? "" : "disabled"} aria-pressed="${iso === day}" aria-label="${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? " (today)" : ""}${taken ? `, ${mealPlanMeal(meal).label.toLowerCase()} already planned` : ""}">${date}</button>`,
+    );
+  }
+  $("#recipe-pick-cal").innerHTML = `${toggle}
+    <div class="pick-cal-panel" id="recipe-pick-cal-panel">
+    <div class="pick-cal-head">
+      <button type="button" class="pick-cal-nav" data-recipe-pick-month="-1" aria-label="Previous month" ${canPrev ? "" : "disabled"}>‹</button>
+      <strong>${escapeHtml(monthLabel)}</strong>
+      <button type="button" class="pick-cal-nav" data-recipe-pick-month="1" aria-label="Next month" ${canNext ? "" : "disabled"}>›</button>
+    </div>
+    <div class="pick-cal-grid" role="group" aria-label="${escapeHtml(monthLabel)}">
+      ${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name) => `<span class="pick-cal-weekday" aria-hidden="true">${name.slice(0, 2)}</span>`).join("")}
+      ${cells.join("")}
+    </div>
+    </div>`;
+}
+function renderRecipePickList() {
+  const list = $("#recipe-pick-list");
+  if (state.recipesStatus === "loading") {
+    list.innerHTML = '<p class="recipe-pick-empty" role="status">Loading recipes…</p>';
+    return;
+  }
+  const query = normalized($("#recipe-pick-search").value);
+  // Recipes with any of your allergies never show here; recipes
+  // that break a diet do, tagged. Favorites first, then ones suited to the meal.
+  const entries = rankedRecipes()
+    .filter((item) => !item.diet.hidden)
+    .filter(({ recipe }) =>
+      !query ||
+      normalized(`${recipe.name} ${recipe.category} ${recipe.ingredients.join(" ")}`).includes(query),
+    )
+    .sort(
+      (a, b) =>
+        Number(isFavoriteRecipe(b.recipe.id)) - Number(isFavoriteRecipe(a.recipe.id)) ||
+        Number(guessMeal(b.recipe) === recipePickTarget.meal) -
+          Number(guessMeal(a.recipe) === recipePickTarget.meal),
+    );
+  list.innerHTML = entries.length
+    ? entries
+        .map(
+          ({ recipe, missing, diet }) => `
+        <li>
+          <button type="button" class="recipe-pick-item" data-pick-recipe="${escapeHtml(recipe.id)}" aria-label="See ${escapeHtml(recipe.name)}">
+            <span class="recipe-pick-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=200&q=70")}')"></span>
+            <span class="recipe-pick-text">
+              <strong>${isFavoriteRecipe(recipe.id) ? '<span class="recipe-pick-heart" aria-label="Favorite">♥</span> ' : ""}${escapeHtml(recipe.name)}</strong>
+              <small>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category || "Meal")} · ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}</small>
+              ${diet.flagged ? `<span class="diet-flags">${dietFlagsHtml(diet)}</span>` : ""}
+            </span>
+            <span class="recipe-pick-chevron" aria-hidden="true">›</span>
+          </button>
+        </li>`,
+        )
+        .join("")
+    : `<p class="recipe-pick-empty">${query ? "No recipes match that search." : "No recipes fit your preferences yet."}</p>`;
+}
+// The box before each recipe ingredient: ticked when it's in your kitchen,
+// empty when you still need to get it. Screen readers get the words instead.
+function ingredientMark(have) {
+  return `<span class="ing-mark${have ? " is-have" : ""}" aria-hidden="true">${have ? "✓" : ""}</span><span class="visually-hidden">${have ? "In your kitchen: " : "Need to get: "}</span>`;
+}
+// What's in a recipe, compactly: photo, facts, ingredients (with what's on
+// hand ticked) and steps — enough to decide before adding it to the plan.
+function recipePreviewHtml(recipe) {
+  const pantry = availableNames();
+  const { hits } = recipeMatch(recipe);
+  const diet = checkRecipe(recipe, state.prefs);
+  const facts = [
+    recipeTimeLabel(recipe),
+    recipe.servings ? `${recipe.servings} servings` : "",
+    recipe.calories ? `${formatNumber(recipe.calories)} kcal / serving` : "",
+    recipe.category || "",
+  ].filter(Boolean);
+  const ingredients = recipe.ingredients.length
+    ? `<ul class="recipe-pick-ingredients">${recipe.ingredients
+        .map((ingredient) => {
+          const have = pantry.has(normalized(ingredient));
+          return `<li class="${have ? "is-have" : ""}">${ingredientMark(have)}${escapeHtml(ingredient)}</li>`;
+        })
+        .join("")}</ul>`
+    : '<p class="ingredient-empty">No ingredients are listed for this recipe.</p>';
+  const steps = recipe.steps?.length
+    ? `<ol class="recipe-pick-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>`
+    : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
+  return `
+    <div class="recipe-pick-hero" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=900&q=80")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
+    <div class="recipe-pick-preview-head">
+      <h3>${escapeHtml(recipe.name)}</h3>
+      ${favoriteRecipeButton(recipe.id, "recipe-favorite-detail")}
+    </div>
+    <p class="recipe-pick-facts">${facts.map(escapeHtml).join(" · ")}</p>
+    ${recipe.description ? `<p class="recipe-pick-desc">${escapeHtml(recipe.description)}</p>` : ""}
+    ${diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}
+    <h4>Ingredients <small>${recipe.ingredients.length ? `you have ${hits.length} of ${recipe.ingredients.length}` : ""}</small></h4>
+    ${ingredients}
+    <details class="recipe-pick-steps-wrap">
+      <summary>Steps (${recipe.steps?.length || 0})</summary>
+      ${steps}
+    </details>`;
 }
 function preferenceCount() {
   return (
     state.prefs.diets.length +
     state.prefs.allergies.length +
     (state.prefs.customAllergies?.length ?? 0)
+  );
+}
+// How to describe recipes hidden for allergens (built-in or typed in).
+function blockedReason() {
+  return "your allergens";
+}
+// The typed-in ("Something else?") allergies an ingredient name contains.
+function customAllergiesIn(name) {
+  return (state.prefs.customAllergies ?? []).filter((term) =>
+    matchesCustomAllergy(term, name),
   );
 }
 function preferenceSummary() {
@@ -806,7 +1220,7 @@ function shoppingRemainingCount() {
   return state.shoppingList.filter((item) => !item.checked).length;
 }
 function plannedMealCount() {
-  return Object.values(state.mealPlan).filter(Boolean).length;
+  return plannedRecipeIds().length;
 }
 function renderDashboard() {
   $("#inventory-badge").textContent = `${state.inventory.length} Items`;
@@ -818,8 +1232,7 @@ function renderDashboard() {
   $("#nav-count").textContent = state.inventory.length;
   $("#shopping-nav-count").textContent = shoppingRemainingCount();
   $("#mealplan-nav-count").textContent = plannedMealCount();
-  $("#favorites-badge").textContent =
-    `${state.favorites.recipes.length + state.favorites.shopping.length} Saved`;
+  $("#favorites-badge").textContent = `${favoriteCount()} Saved`;
   renderExpiryCard();
   $("#recipe-badge").textContent =
     `${rankedRecipes().filter((item) => item.diet.fits && item.hits.length > 0).length} Available`;
@@ -868,18 +1281,37 @@ function renderHeroCarousel() {
   const image =
     suggested?.recipe.image ||
     "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1000&q=85";
-  const slides = [
+  // The next planned meal, starting from today and wrapping round the week.
+  const nextPlanned = upcomingDates(MEALPLAN_RANGE_DAYS)
+    .flatMap((iso) =>
+      mealPlanMeals.map((meal) => ({ iso, meal, recipe: plannedRecipe(iso, meal.key) })),
+    )
+    .find((entry) => entry.recipe);
+  const planSlide = nextPlanned
+    ? `
+      <article class="featured-recipe">
+        <div class="featured-photo" role="img" aria-label="${escapeHtml(nextPlanned.recipe.name)}" style="background-image:url('${escapeHtml(nextPlanned.recipe.image || image)}')"></div>
+        <div class="featured-copy">
+          <div class="featured-kickers"><span class="pantry-match">UP NEXT</span><span>${escapeHtml(relativeDayLabel(nextPlanned.iso))} · ${nextPlanned.meal.label}</span></div>
+          <h2>${escapeHtml(nextPlanned.recipe.name)}</h2>
+          <p class="featured-ingredients">${plannedMealCount()} meal${plannedMealCount() === 1 ? "" : "s"} planned in the next 7 days.</p>
+          <button class="button cook-button" data-go="mealplan">See your meal plan ↗</button>
+        </div>
+      </article>
     `
+    : `
       <article class="featured-recipe">
         <div class="featured-photo" role="img" aria-label="Meal planning" style="background-image:url('${escapeHtml(image)}')"></div>
         <div class="featured-copy">
           <div class="featured-kickers"><span class="pantry-match">YOUR PLANNED</span><span>Meal planning</span></div>
           <h2>No meals planned yet</h2>
-          <p class="featured-ingredients">Plan recipes for the week and keep your household on the same page.</p>
-          <button class="button cook-button" data-go="recipes">Plan your first meal ↗</button>
+          <p class="featured-ingredients">Plan breakfast, lunch and dinner for the week and keep your household on the same page.</p>
+          <button class="button cook-button" data-go="mealplan">Plan your first meal ↗</button>
         </div>
       </article>
-    `,
+    `;
+  const slides = [
+    planSlide,
     state.recipesStatus === "loading"
       ? `<article class="featured-recipe"><div class="featured-empty" role="status">Loading recipe ideas…</div></article>`
       : state.recipesStatus === "error"
@@ -1127,10 +1559,12 @@ function renderInventory() {
                 <button type="button" class="storage-row-name" data-edit="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
                   <span class="storage-row-emoji">${emojiFor(item.name)}</span>
                   <span>${escapeHtml(item.name)}</span>
+                  ${customAllergiesIn(item.name).length ? `<span class="avoid-tag" title="Matches one of your allergies" aria-label="Matches one of your allergies">⚠</span>` : ""}
                 </button>
                 <div class="storage-row-expiry">${expiryBadgeCompact(item)}</div>
                 <div class="storage-row-end">
                   <div class="storage-row-qty">${splitQty(item.quantity, item.unit)}</div>
+                  ${favoriteIngredientButton(item.name, "favorite-toggle favorite-toggle--row")}
                   <div class="storage-row-actions">
                     <button class="add-shopping-item" data-add-shopping="${escapeHtml(item.id)}" aria-label="Add ${escapeHtml(item.name)} to shopping list" title="Add to shopping list">+</button>
                     <button class="edit-item" data-edit="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">✎</button>
@@ -1208,43 +1642,150 @@ function renderShoppingList() {
   $("#shopping-list-auto").innerHTML = auto.length ? auto.map(shoppingRowHtml).join("") : empty;
   $("#shopping-list-seasonings").innerHTML = seasonings.length ? seasonings.map(shoppingRowHtml).join("") : empty;
   $("#shopping-list-manual").innerHTML = manual.length ? manual.map(shoppingRowHtml).join("") : empty;
+  renderShoppingFavorites();
 }
-function renderMealPlan() {
+// The collapsible "Your favorites" section under the shopping list: favorite
+// ingredients (one tap to put them on the list) and favorite list items.
+function renderShoppingFavorites() {
+  const ingredientKeys = new Set(state.favorites.ingredients.map(normalized));
+  const shoppingItems = state.favorites.shopping
+    .map((id) => state.shoppingList.find((item) => item.id === id))
+    .filter((item) => item && !ingredientKeys.has(normalized(item.name)));
+  const rows = [
+    ...state.favorites.ingredients.map(favoriteIngredientRowHtml),
+    ...shoppingItems.map(
+      (item) => `
+    <li class="shopping-row favorite-ingredient-row">
+      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(item.name)}</span>
+      <div class="shopping-row-body">
+        <strong>${escapeHtml(item.name)}</strong>
+        <span class="shopping-row-meta">${item.checked ? "Checked off on your list" : "On your list"}</span>
+      </div>
+      ${favoriteShoppingButton(item.id)}
+    </li>`,
+    ),
+  ];
+  $("#shopping-favorites-count").textContent = rows.length;
+  $("#shopping-favorite-list").innerHTML = rows.length
+    ? rows.join("")
+    : '<li class="shopping-empty">No favorites yet. Tap the ♡ next to an ingredient in your inventory, or an item on this list.</li>';
+}
+// The day whose meals are shown under the calendar strip.
+let selectedMealDate = todayISO();
+function renderMealPlan({ revealSelected = false } = {}) {
+  const dates = upcomingDates(MEALPLAN_RANGE_DAYS);
+  if (!dates.includes(selectedMealDate)) selectedMealDate = dates[0];
   const planned = plannedMealCount();
-  $("#mealplan-summary").textContent =
-    `${planned} meal${planned === 1 ? "" : "s"} planned, ${7 - planned} day${7 - planned === 1 ? "" : "s"} open.`;
-  $("#mealplan-week").innerHTML = mealPlanDays
-    .map((day) => {
-      const recipe = findRecipeById(state.mealPlan[day.key]);
+  $("#mealplan-summary").textContent = planned
+    ? `${planned} meal${planned === 1 ? "" : "s"} planned in the next 7 days.`
+    : "Nothing planned for the next 7 days yet.";
+
+  // Calendar strip: one cell per day, with a dot per planned meal.
+  const strip = $("#mealplan-strip");
+  const scroll = strip.scrollLeft;
+  strip.innerHTML = dates
+    .map((iso) => {
+      const date = dateFromISO(iso);
+      const count = mealPlanMeals.filter(({ key }) => state.mealPlan[iso]?.[key]).length;
+      const selected = iso === selectedMealDate;
+      const startsMonth = date.getDate() === 1 && iso !== dates[0];
+      const dots = mealPlanMeals
+        .map(
+          ({ key, label }) =>
+            `<span class="mealplan-dot mealplan-dot--${key}${state.mealPlan[iso]?.[key] ? " is-planned" : ""}" title="${label}"></span>`,
+        )
+        .join("");
+      return `<button type="button" class="mealplan-date${selected ? " is-selected" : ""}${isTodayISO(iso) ? " is-today" : ""}${startsMonth ? " starts-month" : ""}" data-meal-date="${iso}" aria-pressed="${selected}" aria-label="${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? " (today)" : ""}: ${count ? `${count} of 3 meals planned` : "nothing planned"}">
+        <span class="mealplan-date-weekday">${isTodayISO(iso) ? "Today" : date.toLocaleDateString("en-US", { weekday: "short" })}</span>
+        <span class="mealplan-date-num">${date.getDate()}</span>
+        <span class="mealplan-date-dots" aria-hidden="true">${dots}</span>
+      </button>`;
+    })
+    .join("");
+  strip.scrollLeft = scroll;
+  if (revealSelected) {
+    strip.querySelector(".mealplan-date.is-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  updateMealPlanMonth();
+
+  // The selected day: breakfast, lunch and dinner.
+  const iso = selectedMealDate;
+  const dayCount = mealPlanMeals.filter(({ key }) => state.mealPlan[iso]?.[key]).length;
+  const slots = mealPlanMeals
+    .map((meal) => {
+      const recipe = plannedRecipe(iso, meal.key);
+      const label = `<p class="mealplan-meal-label"><span aria-hidden="true">${meal.icon}</span> ${meal.label}</p>`;
       if (!recipe) {
-        return `<article class="mealplan-day">
-          <p class="mealplan-day-label">${escapeHtml(day.label)}</p>
-          <button class="mealplan-slot mealplan-slot--empty" type="button" data-go="recipes">
-            ＋ Add recipe
+        return `<div class="mealplan-meal">
+          ${label}
+          <button class="mealplan-slot mealplan-slot--empty" type="button" data-mealplan-add="${iso}:${meal.key}" aria-label="Add ${meal.label.toLowerCase()} for ${escapeHtml(longDayLabel(iso))}">
+            ＋ Add ${meal.label.toLowerCase()}
           </button>
-        </article>`;
+        </div>`;
       }
-      return `<article class="mealplan-day">
-        <p class="mealplan-day-label">${escapeHtml(day.label)}</p>
+      return `<div class="mealplan-meal">
+        ${label}
         <div class="mealplan-slot is-filled">
-          <span
-            class="mealplan-slot-photo"
-            style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80")}')"
-          ></span>
-          <div>
-            <strong>${escapeHtml(recipe.name)}</strong>
-            <span>${escapeHtml(recipe.category || "Meal")} · ${recipe.time} mins</span>
-          </div>
+          <button type="button" class="mealplan-slot-open" data-recipe="${escapeHtml(recipe.id)}" aria-label="Open ${escapeHtml(recipe.name)}">
+            <span class="mealplan-slot-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80")}')"></span>
+            <span class="mealplan-slot-text">
+              <strong>${escapeHtml(recipe.name)}</strong>
+              <small>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category || "Meal")}</small>
+            </span>
+          </button>
           <button
             type="button"
             class="mealplan-slot-remove"
-            data-mealplan-remove="${day.key}"
-            aria-label="Remove ${escapeHtml(recipe.name)} from ${escapeHtml(day.label)}"
+            data-mealplan-remove="${iso}:${meal.key}"
+            aria-label="Remove ${escapeHtml(recipe.name)} from ${escapeHtml(longDayLabel(iso))} ${meal.label.toLowerCase()}"
           >×</button>
         </div>
-      </article>`;
+      </div>`;
     })
     .join("");
+  $("#mealplan-detail").innerHTML = `
+    <div class="mealplan-detail-head">
+      <h2>${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? ' <em class="today-pill">Today</em>' : ""}</h2>
+      <span class="mealplan-detail-count">${dayCount} of 3 meals planned</span>
+    </div>
+    <div class="mealplan-meals">${slots}</div>`;
+}
+// The month label follows whichever day is at the left edge of the strip.
+function updateMealPlanMonth() {
+  const strip = $("#mealplan-strip");
+  const cells = [...strip.querySelectorAll("[data-meal-date]")];
+  const first =
+    cells.find((cell) => cell.offsetLeft + cell.offsetWidth / 2 >= strip.scrollLeft) || cells[0];
+  if (!first) return;
+  $("#mealplan-month").textContent = dateFromISO(first.dataset.mealDate).toLocaleDateString(
+    "en-US",
+    { month: "long", year: "numeric" },
+  );
+  $("#mealplan-prev").disabled = strip.scrollLeft <= 2;
+  $("#mealplan-next").disabled =
+    strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
+}
+// One favorite ingredient: whether it's in stock right now, plus a one-tap
+// way to put it on the shopping list.
+function favoriteIngredientRowHtml(name) {
+  const key = normalized(name);
+  const stocked = state.inventory.filter(
+    (item) => normalized(item.name) === key && Number(item.quantity) > 0,
+  );
+  const onList = state.shoppingList.some((item) => normalized(item.name) === key);
+  const status = stocked.length
+    ? `In stock · ${stocked.map((item) => `${formatNumber(item.quantity)}${item.unit ? ` ${item.unit}` : ""}`).join(", ")}`
+    : "Not in your kitchen right now";
+  return `
+    <li class="shopping-row favorite-ingredient-row${stocked.length ? "" : " is-out"}">
+      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(name)}</span>
+      <div class="shopping-row-body">
+        <strong>${escapeHtml(name)}</strong>
+        <span class="shopping-row-meta">${escapeHtml(status)}</span>
+      </div>
+      <button type="button" class="button secondary favorite-ingredient-shop" data-add-shopping-name="${escapeHtml(name)}" ${onList ? "disabled" : ""}>${onList ? "✓ On list" : "＋ Shopping list"}</button>
+      ${favoriteIngredientButton(name)}
+    </li>`;
 }
 // Pulls together whatever recipes and shopping items have been starred, so
 // they're all visible in one place instead of spread across their own pages.
@@ -1262,6 +1803,12 @@ function renderFavorites() {
     recipeGrid.innerHTML = entries.length
       ? entries.map(recipeCardHtml).join("")
       : '<div class="recipe-state"><strong>No favorite recipes yet.</strong><p>Tap the ♡ on any recipe to save it here.</p></div>';
+  }
+  const ingredientList = $("#favorite-ingredient-list");
+  if (ingredientList) {
+    ingredientList.innerHTML = state.favorites.ingredients.length
+      ? state.favorites.ingredients.map(favoriteIngredientRowHtml).join("")
+      : '<li class="shopping-empty">No favorite ingredients yet. Tap the ♡ next to anything in your inventory.</li>';
   }
   const shoppingList = $("#favorite-shopping-list");
   if (shoppingList) {
@@ -1518,7 +2065,7 @@ function renderRecipeNotice(outside) {
       ? `${dietCount} ${dietCount === 1 ? "doesn't" : "don't"} fit your diet`
       : "",
     allergenCount
-      ? `${allergenCount} ${allergenCount === 1 ? "has" : "have"} your allergens`
+      ? `${allergenCount} ${allergenCount === 1 ? "has" : "have"} ${blockedReason()}`
       : "",
   ]
     .filter(Boolean)
@@ -1572,7 +2119,7 @@ function renderPreferences() {
     ? preferenceSummary()
     : "No preferences set yet";
   $("#pref-summary").textContent = count
-    ? `${fits} of ${all.length} recipes fit you${flagged ? `; ${flagged} ${flagged === 1 ? "doesn't" : "don't"} fit your diet` : ""}${hidden ? `; ${hidden} ${hidden === 1 ? "has" : "have"} your allergens` : ""}.`
+    ? `${fits} of ${all.length} recipes fit you${flagged ? `; ${flagged} ${flagged === 1 ? "doesn't" : "don't"} fit your diet` : ""}${hidden ? `; ${hidden} ${hidden === 1 ? "has" : "have"} ${blockedReason()}` : ""}.`
     : `All ${all.length} recipes are shown. Pick anything that applies to you above.`;
   $("#clear-preferences").disabled = count === 0;
   $("#diet-setting-summary").textContent = count
@@ -1817,7 +2364,7 @@ function openRecipe(id) {
       ? `<div class="diet-flags diet-flags--detail">${dietFlagsHtml(diet)}</div>`
       : "";
   const ingredientLine = (ingredient) => {
-    const mark = availableNames().has(normalized(ingredient)) ? "✓" : "○";
+    const mark = ingredientMark(availableNames().has(normalized(ingredient)));
     const note = diet.ingredientNotes.get(ingredient);
     const flags = note
       ? [
@@ -1839,7 +2386,7 @@ function openRecipe(id) {
       : written
         ? `<span class="ingredient-amount">${escapeHtml(String(formatAmount(written.quantity, written.unit)))}</span> `
         : "";
-    return `${mark} ${amount}${escapeHtml(ingredient)}${flags}`;
+    return `${mark}${amount}${escapeHtml(ingredient)}${flags}`;
   };
   const ingredientList = (ingredients, className = "") =>
     `<ul class="detail-ingredients ${className}">${ingredients
@@ -1948,6 +2495,21 @@ document.addEventListener("click", (event) => {
     toggleFavoriteRecipe(favoriteRecipeBtn.dataset.favoriteRecipe);
     return;
   }
+  const favoriteIngredientBtn = event.target.closest("[data-favorite-ingredient]");
+  if (favoriteIngredientBtn) {
+    toggleFavoriteIngredient(favoriteIngredientBtn.dataset.favoriteIngredient);
+    return;
+  }
+  const addShoppingByName = event.target.closest("[data-add-shopping-name]");
+  if (addShoppingByName) {
+    const name = addShoppingByName.dataset.addShoppingName;
+    const added = addToShoppingList(name, "From your favorites", "pantry");
+    renderShoppingList();
+    renderFavorites();
+    renderDashboard();
+    showToast(added ? `${name} added to your shopping list.` : `${name} is already on your shopping list.`);
+    return;
+  }
   const favoriteShoppingBtn = event.target.closest("[data-favorite-shopping]");
   if (favoriteShoppingBtn) {
     toggleFavoriteShopping(favoriteShoppingBtn.dataset.favoriteShopping);
@@ -1966,10 +2528,79 @@ document.addEventListener("click", (event) => {
   if (event.target.closest('[data-action="add-to-mealplan"]')) {
     openMealPlanPicker();
   }
-  const mealPlanDay = event.target.closest("[data-mealplan-day]");
-  if (mealPlanDay) assignMealPlanDay(mealPlanDay.dataset.mealplanDay);
+  const pickDay = event.target.closest("[data-mealplan-day]");
+  if (pickDay) {
+    mealPickDay = pickDay.dataset.mealplanDay;
+    renderMealPlanPicker();
+    $(`[data-mealplan-pick-meal="${mealPickMeal}"]`)?.focus();
+  }
+  const pickMeal = event.target.closest("[data-mealplan-pick-meal]");
+  if (pickMeal && mealPickDay) {
+    mealPickMeal = pickMeal.dataset.mealplanPickMeal;
+    assignMealPlanSlot(mealPickDay, mealPickMeal, openRecipeId, { quiet: true });
+    mealPickDone = true;
+    renderMealPlanPicker();
+  }
+  if (event.target.closest("[data-mealplan-pick-back]")) {
+    const day = mealPickDay;
+    mealPickDay = null;
+    renderMealPlanPicker();
+    $(`[data-mealplan-day="${day}"]`)?.focus();
+  }
+  if (event.target.closest("[data-mealplan-pick-view]")) {
+    $("#mealplan-pick-dialog").close();
+    $("#recipe-dialog").close();
+    setPage("mealplan", { moveFocus: true });
+  }
+  if (event.target.closest('[data-action="plan-next-meal"]')) {
+    // The first open meal on the selected day, else the first one from today.
+    const dates = [selectedMealDate, ...upcomingDates(MEALPLAN_RANGE_DAYS)];
+    const next = dates
+      .flatMap((iso) => mealPlanMeals.map((meal) => ({ iso, meal: meal.key })))
+      .find(({ iso, meal }) => !state.mealPlan[iso]?.[meal]);
+    if (next) openRecipePicker(next.iso, next.meal);
+    else showToast("Every meal in the next four weeks is planned.");
+  }
+  const mealPlanAdd = event.target.closest("[data-mealplan-add]");
+  if (mealPlanAdd) {
+    const [iso, mealKey] = mealPlanAdd.dataset.mealplanAdd.split(":");
+    openRecipePicker(iso, mealKey);
+  }
+  const pickRecipe = event.target.closest("[data-pick-recipe]");
+  if (pickRecipe && recipePickTarget) {
+    recipePreviewId = pickRecipe.dataset.pickRecipe;
+    renderRecipePicker();
+    $("#recipe-pick-preview").scrollTop = 0;
+    $("[data-recipe-pick-confirm]")?.focus();
+  }
+  const pickMealTab = event.target.closest("[data-recipe-pick-meal]");
+  if (pickMealTab && recipePickTarget) {
+    recipePickTarget.meal = pickMealTab.dataset.recipePickMeal;
+    renderRecipePicker();
+    $(`[data-recipe-pick-meal="${recipePickTarget.meal}"]`)?.focus();
+  }
+  if (event.target.closest("[data-recipe-pick-back]") && recipePickTarget) {
+    const previewed = recipePreviewId;
+    recipePreviewId = null;
+    renderRecipePicker();
+    $(`[data-pick-recipe="${CSS.escape(previewed || "")}"]`)?.focus();
+  }
+  if (event.target.closest("[data-recipe-pick-confirm]") && recipePickTarget && recipePreviewId) {
+    const { day, meal } = recipePickTarget;
+    const recipeId = recipePreviewId;
+    $("#recipe-pick-dialog").close();
+    assignMealPlanSlot(day, meal, recipeId);
+  }
   const mealPlanRemove = event.target.closest("[data-mealplan-remove]");
-  if (mealPlanRemove) removeMealPlanDay(mealPlanRemove.dataset.mealplanRemove);
+  if (mealPlanRemove) {
+    const [iso, mealKey] = mealPlanRemove.dataset.mealplanRemove.split(":");
+    removeMealPlanSlot(iso, mealKey);
+  }
+  const mealDate = event.target.closest("[data-meal-date]");
+  if (mealDate) {
+    selectedMealDate = mealDate.dataset.mealDate;
+    renderMealPlan();
+  }
   const addShopping = event.target.closest("[data-add-shopping]");
   if (addShopping) {
     const item = state.inventory.find(
@@ -2174,6 +2805,9 @@ $("#global-search").addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   const query = normalized(event.currentTarget.value);
   if (!query) return;
+  const allergic = customAllergiesIn(query);
+  if (allergic.length)
+    showToast(`${allergic.join(", ")} is on your allergy list — recipes with it stay hidden.`);
   if (
     state.recipes.some((recipe) =>
       normalized(`${recipe.name} ${recipe.ingredients.join(" ")}`).includes(
@@ -2888,6 +3522,52 @@ $("#custom-allergy-list").addEventListener("click", (event) => {
   $("#custom-allergy-input").focus();
 });
 
+$("#recipe-pick-search").addEventListener("input", renderRecipePickList);
+$("#mealplan-strip").addEventListener("scroll", updateMealPlanMonth, { passive: true });
+$("#mealplan-prev").addEventListener("click", () => {
+  const strip = $("#mealplan-strip");
+  strip.scrollBy({ left: -strip.clientWidth, behavior: "smooth" });
+});
+$("#mealplan-next").addEventListener("click", () => {
+  const strip = $("#mealplan-strip");
+  strip.scrollBy({ left: strip.clientWidth, behavior: "smooth" });
+});
+$("#mealplan-today").addEventListener("click", () => {
+  selectedMealDate = todayISO();
+  renderMealPlan();
+  $("#mealplan-strip").scrollTo({ left: 0, behavior: "smooth" });
+});
+$("#recipe-pick-cal").addEventListener("click", (event) => {
+  if (!recipePickTarget) return;
+  if (event.target.closest("[data-recipe-pick-cal-toggle]")) {
+    recipePickCalOpen = !recipePickCalOpen;
+    if (recipePickCalOpen) recipePickMonth = recipePickTarget.day.slice(0, 7);
+    renderRecipePickCalendar();
+    $("[data-recipe-pick-cal-toggle]")?.focus();
+    return;
+  }
+  const dayButton = event.target.closest("[data-recipe-pick-day]");
+  if (dayButton && !dayButton.disabled) {
+    // Picking a day closes the calendar again.
+    recipePickTarget.day = dayButton.dataset.recipePickDay;
+    recipePickCalOpen = false;
+    renderRecipePicker();
+    $("[data-recipe-pick-cal-toggle]")?.focus();
+    return;
+  }
+  const monthButton = event.target.closest("[data-recipe-pick-month]");
+  if (monthButton && !monthButton.disabled) {
+    const [year, month] = recipePickMonth.split("-").map(Number);
+    const next = new Date(year, month - 1 + Number(monthButton.dataset.recipePickMonth), 1);
+    recipePickMonth = localISO(next).slice(0, 7);
+    renderRecipePickCalendar();
+    $(`[data-recipe-pick-month="${monthButton.dataset.recipePickMonth}"]`)?.focus();
+  }
+});
+$("#recipe-pick-dialog").addEventListener("close", () => {
+  recipePickTarget = null;
+  recipePreviewId = null;
+});
 $("#clear-preferences").addEventListener("click", () => {
   state.prefs = emptyPreferences();
   setCustomAllergyHint("Recipes with these words in an ingredient are hidden too.");
@@ -3224,7 +3904,13 @@ $("#recipe-form-delete").addEventListener("click", () => {
       saveMyRecipes();
       state.favorites.recipes = state.favorites.recipes.filter((id) => id !== recipe.id);
       saveFavorites();
-      for (const [day, id] of Object.entries(state.mealPlan)) if (id === recipe.id) state.mealPlan[day] = null;
+      // Take it out of every planned meal (the plan is { date: { meal: id } }).
+      for (const [iso, meals] of Object.entries(state.mealPlan)) {
+        mealPlanMeals.forEach(({ key }) => {
+          if (meals?.[key] === recipe.id) meals[key] = null;
+        });
+        if (mealPlanMeals.every(({ key }) => !meals?.[key])) delete state.mealPlan[iso];
+      }
       saveMealPlan();
       refreshRecipeList();
       $("#recipe-form-dialog").close();
