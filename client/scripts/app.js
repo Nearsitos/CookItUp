@@ -9,8 +9,12 @@ import {
   ALLERGENS,
   DIETS,
   allergenLabel,
+  builtInAllergenFor,
+  cleanCustomAllergy,
+  CUSTOM_ALLERGY_LIMIT,
   checkRecipe,
   dietLabel,
+  matchesCustomAllergy,
   emptyPreferences,
 } from "./dietary.js";
 import { getDataMode } from "./config.js";
@@ -24,7 +28,24 @@ import {
   expiringUseLabel,
   promotedExpiring,
 } from "./utils/expiringFirst.js";
-import { getRecipeSubstitutions, suggestRecipes } from "./services/recipesService.js";
+import {
+  getRecipeSubstitutions,
+  suggestRecipes,
+  importRecipeFromUrl,
+} from "./services/recipesService.js";
+import {
+  buildRecipe,
+  ingredientLines,
+  loadProfileRecipes,
+  saveProfileRecipes,
+  recipeFile,
+  readRecipeFile,
+  mergeRecipes,
+  findDuplicateRecipe,
+  cleanVideo,
+  isSafeImage,
+  LIMITS as MY_RECIPE_LIMITS,
+} from "./utils/myRecipes.js";
 import { createScreenWakeLock } from "./utils/wakeLock.js";
 import { normalizeBarcode, nameWithBrand } from "./utils/barcode.js";
 import {
@@ -121,7 +142,7 @@ const state = {
   profile: { name: "Christopher Rubio", role: "Household Manager" },
   shoppingList: [],
   mealPlan: {},
-  favorites: { recipes: [], shopping: [] },
+  favorites: { recipes: [], shopping: [], ingredients: [] },
 };
 const preferencesKey = "cookitup-preferences";
 const profileKey = "cookitup-profile";
@@ -129,17 +150,17 @@ const accountsKey = "cookitup-accounts";
 const shoppingListKey = "cookitup-shopping-list";
 const mealPlanKey = "cookitup-meal-plan";
 const favoritesKey = "cookitup-favorites";
-// The week the meal plan page offers — a recipe id (or null) per day.
-const mealPlanDays = [
-  { key: "mon", label: "Today · Mon" },
-  { key: "tue", label: "Tue" },
-  { key: "wed", label: "Wed" },
-  { key: "thu", label: "Thu" },
-  { key: "fri", label: "Fri" },
-  { key: "sat", label: "Sat" },
-  { key: "sun", label: "Sun" },
+// The meal plan is keyed by local calendar date:
+// { "2026-12-10": { breakfast: id|null, lunch: id|null, dinner: id|null } }.
+const mealPlanMeals = [
+  { key: "breakfast", label: "Breakfast", icon: "☀" },
+  { key: "lunch", label: "Lunch", icon: "◐" },
+  { key: "dinner", label: "Dinner", icon: "☾" },
 ];
-const fallbackMealPlan = { mon: "tomato-feta-salad", tue: "lemon-yogurt-pasta" };
+// How far ahead the calendar strip reaches, and how many days count as "this week".
+const MEALPLAN_RANGE_DAYS = 28;
+const MEALPLAN_WEEK_DAYS = 7;
+const weekdayKeys = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const inventoryCategories = [
   "Meats & Protein",
   "Greens",
@@ -349,9 +370,12 @@ async function loadData() {
   state.shoppingList = loadShoppingList();
   state.mealPlan = loadMealPlan();
   state.favorites = loadFavorites();
+  migrateShoppingFavorites();
   state.accounts = loadAccounts();
   state.activeAccountId = state.accounts[0].id;
   state.profile = { name: state.accounts[0].name, role: state.accounts[0].role };
+  state.myRecipes = loadMyRecipes();
+  refreshRecipeList();
   state.inventoryStatus = "loading";
   renderInventory();
   renderRecipes();
@@ -367,19 +391,21 @@ async function loadData() {
 async function loadRecipes({ renderDuringLoad = false } = {}) {
   state.recipesStatus = "loading";
   state.recipesError = "";
-  state.recipes = [];
+  state.baseRecipes = [];
+  refreshRecipeList();
   if (renderDuringLoad) {
     renderRecipes();
     renderDashboard();
   }
   try {
-    state.recipes = await recipeStore.load();
+    state.baseRecipes = await recipeStore.load();
   } catch {
     // The store retains the API error and deliberately leaves API data empty.
   }
   state.recipesStatus = recipeStore.state.status;
   state.recipesError = recipeStore.state.error;
-  state.recipes = recipeStore.state.recipes;
+  state.baseRecipes = recipeStore.state.recipes;
+  refreshRecipeList();
   if (renderDuringLoad) {
     renderRecipes();
     renderDashboard();
@@ -427,6 +453,9 @@ function switchAccount(id) {
   if (!account) return;
   state.activeAccountId = id;
   state.profile = { name: account.name, role: account.role };
+  // Each profile has its own "My recipes".
+  state.myRecipes = loadMyRecipes();
+  refreshRecipeList();
   render();
 }
 
@@ -438,9 +467,13 @@ function loadPreferences() {
       Array.isArray(list)
         ? list.filter((id) => options.some((option) => option.id === id))
         : [];
+    const custom = Array.isArray(saved?.customAllergies)
+      ? saved.customAllergies.filter((term) => typeof term === "string").map(cleanCustomAllergy)
+      : [];
     return {
       diets: known(saved?.diets, DIETS),
       allergies: known(saved?.allergies, ALLERGENS),
+      customAllergies: [...new Set(custom.filter(Boolean))].slice(0, CUSTOM_ALLERGY_LIMIT),
     };
   } catch {
     return emptyPreferences();
@@ -479,14 +512,102 @@ function saveShoppingList() {
     /* The shopping list still works for this session without browser storage. */
   }
 }
+// --- Meal plan dates (local time, YYYY-MM-DD) -------------------------------
+function localISO(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+function dateFromISO(iso) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+function todayISO() {
+  return localISO(new Date());
+}
+function addDaysISO(iso, days) {
+  const date = dateFromISO(iso);
+  date.setDate(date.getDate() + days);
+  return localISO(date);
+}
+// Today and the days after it, as ISO dates.
+function upcomingDates(count) {
+  const today = todayISO();
+  return Array.from({ length: count }, (_, index) => addDaysISO(today, index));
+}
+function isTodayISO(iso) {
+  return iso === todayISO();
+}
+// "Today", "Tomorrow", or e.g. "Fri, Dec 11".
+function relativeDayLabel(iso) {
+  if (isTodayISO(iso)) return "Today";
+  if (iso === addDaysISO(todayISO(), 1)) return "Tomorrow";
+  return dateFromISO(iso).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+function longDayLabel(iso) {
+  return dateFromISO(iso).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+}
+function emptyMealDay() {
+  return Object.fromEntries(mealPlanMeals.map(({ key }) => [key, null]));
+}
+function normalizeMealDay(value) {
+  const day = emptyMealDay();
+  // Plans saved before meals existed held a single recipe id per day.
+  if (typeof value === "string") day.dinner = value;
+  else mealPlanMeals.forEach(({ key }) => {
+    if (typeof value?.[key] === "string") day[key] = value[key];
+  });
+  return day;
+}
+// Older plans were keyed by weekday ("mon"…"sun"); those move to the next
+// matching date from today. Days more than two weeks past are dropped.
+function normalizeMealPlan(raw) {
+  const plan = {};
+  const oldest = addDaysISO(todayISO(), -14);
+  Object.entries(raw || {}).forEach(([key, value]) => {
+    let iso = null;
+    if (isISODate(key)) iso = key;
+    else if (weekdayKeys.includes(key)) {
+      const offset = (weekdayKeys.indexOf(key) - new Date().getDay() + 7) % 7;
+      iso = addDaysISO(todayISO(), offset);
+    }
+    if (!iso || iso < oldest) return;
+    const day = normalizeMealDay(value);
+    if (mealPlanMeals.some(({ key: meal }) => day[meal])) plan[iso] = day;
+  });
+  return plan;
+}
 function loadMealPlan() {
   try {
     const saved = JSON.parse(localStorage.getItem(mealPlanKey));
-    if (saved && typeof saved === "object") return saved;
+    if (saved && typeof saved === "object") return normalizeMealPlan(saved);
   } catch {
     /* fall through to the sample plan below */
   }
-  return { ...fallbackMealPlan };
+  const today = todayISO();
+  return normalizeMealPlan({
+    [today]: { dinner: "tomato-feta-salad" },
+    [addDaysISO(today, 1)]: { lunch: "lemon-yogurt-pasta" },
+  });
+}
+function plannedRecipe(iso, mealKey) {
+  return findRecipeById(state.mealPlan[iso]?.[mealKey]);
+}
+// Recipe ids planned from today over the next `days` days.
+function plannedRecipeIds(days = MEALPLAN_WEEK_DAYS) {
+  return upcomingDates(days).flatMap((iso) =>
+    mealPlanMeals.map(({ key }) => state.mealPlan[iso]?.[key]).filter(Boolean),
+  );
+}
+function mealPlanMeal(mealKey) {
+  return mealPlanMeals.find((meal) => meal.key === mealKey);
 }
 function saveMealPlan() {
   try {
@@ -503,15 +624,23 @@ function loadFavorites() {
         recipes: Array.isArray(saved.recipes)
           ? saved.recipes.filter((id) => typeof id === "string")
           : [],
+        // Shopping favorites are saved by name too, so they stay after the
+        // item is checked off and cleared from the list. (Older saves used
+        // list item ids; migrateShoppingFavorites() turns those into names.)
         shopping: Array.isArray(saved.shopping)
-          ? saved.shopping.filter((id) => typeof id === "string")
+          ? saved.shopping.filter((entry) => typeof entry === "string" && entry.trim())
+          : [],
+        // Ingredients are saved by name, not inventory id, so a favorite
+        // survives using an item up and adding it again later.
+        ingredients: Array.isArray(saved.ingredients)
+          ? saved.ingredients.filter((name) => typeof name === "string" && name.trim())
           : [],
       };
     }
   } catch {
     /* fall through to empty favorites */
   }
-  return { recipes: [], shopping: [] };
+  return { recipes: [], shopping: [], ingredients: [] };
 }
 function saveFavorites() {
   try {
@@ -523,8 +652,43 @@ function saveFavorites() {
 function isFavoriteRecipe(id) {
   return state.favorites.recipes.includes(id);
 }
-function isFavoriteShopping(id) {
-  return state.favorites.shopping.includes(id);
+// Older saves stored shopping favorites as list item ids ("sl-4"): swap
+// each for the item's name, and drop ids whose item is already gone.
+function migrateShoppingFavorites() {
+  const names = [];
+  state.favorites.shopping.forEach((entry) => {
+    const item = state.shoppingList.find((listItem) => listItem.id === entry);
+    const name = item ? item.name : /^sl-/.test(entry) ? "" : entry.trim();
+    if (name && !names.some((saved) => normalized(saved) === normalized(name))) names.push(name);
+  });
+  const changed = names.join("\n") !== state.favorites.shopping.join("\n");
+  state.favorites.shopping = names;
+  if (changed) saveFavorites();
+}
+function isFavoriteShopping(name) {
+  const key = normalized(name);
+  return state.favorites.shopping.some((saved) => normalized(saved) === key);
+}
+function isFavoriteIngredient(name) {
+  const key = normalized(name);
+  return state.favorites.ingredients.some((saved) => normalized(saved) === key);
+}
+function toggleFavoriteIngredient(name) {
+  const key = normalized(name);
+  if (!key) return;
+  const list = state.favorites.ingredients;
+  const index = list.findIndex((saved) => normalized(saved) === key);
+  if (index >= 0) list.splice(index, 1);
+  else list.push(name.trim());
+  saveFavorites();
+  renderInventory();
+  renderShoppingList();
+  renderFavorites();
+  renderDashboard();
+}
+function favoriteCount() {
+  const { recipes, shopping, ingredients } = state.favorites;
+  return recipes.length + shopping.length + ingredients.length;
 }
 function toggleFavoriteRecipe(id) {
   const list = state.favorites.recipes;
@@ -534,16 +698,20 @@ function toggleFavoriteRecipe(id) {
   saveFavorites();
   renderRecipes();
   renderFavorites();
+  renderDashboard();
   syncFavoriteRecipeButtons(id);
 }
-function toggleFavoriteShopping(id) {
+function toggleFavoriteShopping(name) {
+  const key = normalized(name);
+  if (!key) return;
   const list = state.favorites.shopping;
-  const index = list.indexOf(id);
+  const index = list.findIndex((saved) => normalized(saved) === key);
   if (index >= 0) list.splice(index, 1);
-  else list.push(id);
+  else list.push(name.trim());
   saveFavorites();
   renderShoppingList();
   renderFavorites();
+  renderDashboard();
 }
 // The recipe detail dialog isn't rebuilt by renderRecipes()/renderFavorites(),
 // so its own heart button (if open) needs its state nudged separately.
@@ -561,9 +729,30 @@ function favoriteRecipeButton(id, className = "recipe-favorite") {
   const active = isFavoriteRecipe(id);
   return `<button type="button" class="${className}${active ? " is-favorite" : ""}" data-favorite-recipe="${escapeHtml(id)}" aria-pressed="${active}" aria-label="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
 }
-function favoriteShoppingButton(id) {
-  const active = isFavoriteShopping(id);
-  return `<button type="button" class="favorite-toggle${active ? " is-favorite" : ""}" data-favorite-shopping="${escapeHtml(id)}" aria-pressed="${active}" aria-label="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
+function favoriteIngredientButton(name, className = "favorite-toggle") {
+  const active = isFavoriteIngredient(name);
+  return `<button type="button" class="${className}${active ? " is-favorite" : ""}" data-favorite-ingredient="${escapeHtml(name)}" aria-pressed="${active}" aria-label="${active ? `Remove ${escapeHtml(name)} from favorites` : `Add ${escapeHtml(name)} to favorites`}" title="${active ? "Remove from favorites" : "Add to favorites"}">${active ? "♥" : "♡"}</button>`;
+}
+function favoriteShoppingButton(name) {
+  const active = isFavoriteShopping(name);
+  return `<button type="button" class="favorite-toggle${active ? " is-favorite" : ""}" data-favorite-shopping="${escapeHtml(name)}" aria-pressed="${active}" aria-label="${active ? `Remove ${escapeHtml(name)} from favorites` : `Add ${escapeHtml(name)} to favorites`}">${active ? "♥" : "♡"}</button>`;
+}
+// A favorite shopping item, listed whether or not it's on the list right now,
+// with one tap to put it (back) on the list.
+function favoriteShoppingRowHtml(name) {
+  const item = state.shoppingList.find((listItem) => normalized(listItem.name) === normalized(name));
+  const onList = item && !item.checked;
+  const status = !item ? "Not on your list" : item.checked ? "Checked off on your list" : "On your list";
+  return `
+    <li class="shopping-row favorite-ingredient-row${onList ? "" : " is-out"}">
+      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(name)}</span>
+      <div class="shopping-row-body">
+        <strong>${escapeHtml(name)}</strong>
+        <span class="shopping-row-meta">${escapeHtml(status)}</span>
+      </div>
+      <button type="button" class="button secondary favorite-ingredient-shop" data-add-shopping-name="${escapeHtml(name)}" data-add-shopping-source="manual" ${onList ? "disabled" : ""}>${onList ? "✓ On list" : "＋ Shopping list"}</button>
+      ${favoriteShoppingButton(name)}
+    </li>`;
 }
 function findRecipeById(id) {
   return (
@@ -591,14 +780,14 @@ function addToShoppingList(name, note, source) {
 // Compares each planned meal's ingredients against what's in stock, and adds
 // anything missing (or out of stock) to the shopping list.
 function addMissingFromMealPlan() {
-  const plannedRecipeIds = Object.values(state.mealPlan).filter(Boolean);
-  if (!plannedRecipeIds.length) {
-    showToast("Plan a meal first to generate a shopping list.");
+  const plannedIds = plannedRecipeIds();
+  if (!plannedIds.length) {
+    showToast("Plan a meal in the next 7 days to generate a shopping list.");
     return;
   }
   const inStock = availableNames();
   const missing = new Map();
-  plannedRecipeIds.forEach((recipeId) => {
+  plannedIds.forEach((recipeId) => {
     const recipe = findRecipeById(recipeId);
     recipe?.ingredients.forEach((ingredient) => {
       const key = normalized(ingredient);
@@ -614,52 +803,350 @@ function addMissingFromMealPlan() {
   showToast(
     added
       ? `Added ${added} ingredient${added === 1 ? "" : "s"} to your shopping list.`
-      : "Your pantry already has everything for this week.",
+      : "Your pantry already has everything for the next 7 days.",
   );
 }
 // Lets the recipe dialog slot the currently open recipe into a day. Shows
 // what each day already holds so picking one makes it clear it'll be replaced.
-function openMealPlanPicker() {
-  if (!openRecipeId) return;
-  $("#mealplan-day-picker").innerHTML = mealPlanDays
-    .map((day) => {
-      const current = findRecipeById(state.mealPlan[day.key]);
-      const status = current ? `Replace "${current.name}"` : "Empty";
-      return `<button type="button" class="mealplan-day-pick" data-mealplan-day="${day.key}">
-        <strong>${escapeHtml(day.label)}</strong><span>${escapeHtml(status)}</span>
-      </button>`;
-    })
-    .join("");
-  $("#mealplan-pick-dialog").showModal();
+// --- From the recipe dialog: choose a meal, then a day. ----------------------
+let mealPickMeal = "dinner";
+// "Add to meal plan" steps: pick a day → pick a meal → done.
+let mealPickDay = null;
+let mealPickDone = false;
+function guessMeal(recipe) {
+  const text = normalized(`${recipe.category} ${recipe.name}`);
+  if (/\b(breakfast|brunch|omelet|omelette|pancakes?|toast|oats|oatmeal|granola|smoothie)\b/.test(text))
+    return "breakfast";
+  if (/\b(lunch|salad|sandwich|wrap|soup)\b/.test(text)) return "lunch";
+  return "dinner";
 }
-function assignMealPlanDay(dayKey) {
+function openMealPlanPicker() {
   const recipe = findRecipeById(openRecipeId);
   if (!recipe) return;
-  state.mealPlan[dayKey] = openRecipeId;
-  saveMealPlan();
-  $("#mealplan-pick-dialog").close();
-  renderMealPlan();
-  renderDashboard();
-  const day = mealPlanDays.find((candidate) => candidate.key === dayKey);
-  showToast(`${recipe.name} added to ${day.label.replace("Today · ", "")}.`);
+  mealPickMeal = guessMeal(recipe);
+  mealPickDay = null;
+  mealPickDone = false;
+  $("#mealplan-pick-recipe").textContent = recipe.name;
+  renderMealPlanPicker();
+  $("#mealplan-pick-dialog").showModal();
 }
-function removeMealPlanDay(dayKey) {
-  state.mealPlan[dayKey] = null;
+function mealPickStep(number, text) {
+  return `<p class="mealplan-pick-step"><span>${number}</span> ${text}</p>`;
+}
+function renderMealPlanPicker() {
+  const body = $("#mealplan-pick-body");
+  const actions = $("#mealplan-pick-actions");
+  const recipe = findRecipeById(openRecipeId);
+  const cancel = `<button type="submit" class="button secondary" value="cancel">Cancel</button>`;
+
+  // Step 3: added.
+  if (mealPickDone && recipe && mealPickDay) {
+    const meal = mealPlanMeal(mealPickMeal);
+    body.innerHTML = `<div class="mealplan-pick-done">
+      <span class="mealplan-pick-done-icon" aria-hidden="true">✓</span>
+      <h3>Added to your meal plan</h3>
+      <p><strong>${escapeHtml(recipe.name)}</strong></p>
+      <p>${escapeHtml(longDayLabel(mealPickDay))} · ${meal.icon} ${escapeHtml(meal.label)}</p>
+    </div>`;
+    actions.innerHTML = `<button type="submit" class="button secondary" value="done">Done</button>
+      <button type="button" class="button primary" data-mealplan-pick-view>View meal plan</button>`;
+    actions.querySelector("[data-mealplan-pick-view]").focus();
+    return;
+  }
+
+  // Step 2: which meal on that day.
+  if (mealPickDay) {
+    body.innerHTML = `${mealPickStep(2, `Which meal on ${escapeHtml(longDayLabel(mealPickDay))}?`)}
+      <div class="mealplan-meal-picker">
+        ${mealPlanMeals
+          .map((meal) => {
+            const current = plannedRecipe(mealPickDay, meal.key);
+            const status = current
+              ? current.id === openRecipeId
+                ? "Already planned"
+                : `Replaces “${current.name}”`
+              : "Open";
+            return `<button type="button" class="mealplan-meal-pick${current ? " is-taken" : ""}${meal.key === mealPickMeal ? " is-suggested" : ""}" data-mealplan-pick-meal="${meal.key}">
+              <span class="mealplan-meal-pick-icon" aria-hidden="true">${meal.icon}</span>
+              <strong>${escapeHtml(meal.label)}</strong>
+              <span>${escapeHtml(status)}</span>
+              ${meal.key === mealPickMeal ? `<em>Suggested</em>` : ""}
+            </button>`;
+          })
+          .join("")}
+      </div>`;
+    actions.innerHTML = `<button type="button" class="button secondary" data-mealplan-pick-back>‹ Back</button>${cancel}`;
+    return;
+  }
+
+  // Step 1: which day.
+  body.innerHTML = `${mealPickStep(1, "Pick a day")}
+    <div class="mealplan-day-picker">
+      ${upcomingDates(14)
+        .map((iso) => {
+          const planned = mealPlanMeals.filter((meal) => plannedRecipe(iso, meal.key));
+          const hasThis = mealPlanMeals.some((meal) => state.mealPlan[iso]?.[meal.key] === openRecipeId);
+          const status = hasThis
+            ? "Already has this recipe"
+            : planned.length === 3
+              ? "All 3 meals planned"
+              : planned.length
+                ? `${planned.length} of 3 meals planned`
+                : "Nothing planned";
+          const label = relativeDayLabel(iso);
+          return `<button type="button" class="mealplan-day-pick${planned.length === 3 ? " is-taken" : ""}" data-mealplan-day="${iso}">
+            <strong>${escapeHtml(label)}${label === "Tomorrow" ? ` <small>${escapeHtml(dateFromISO(iso).toLocaleDateString("en-US", { weekday: "long" }))}</small>` : ""}</strong>
+            <span class="mealplan-day-pick-meta">
+              <span class="mealplan-day-pick-dots" aria-hidden="true">${mealPlanMeals
+                .map((meal) => `<i class="mealplan-dot mealplan-dot--${meal.key}${plannedRecipe(iso, meal.key) ? " is-planned" : ""}"></i>`)
+                .join("")}</span>
+              <span>${escapeHtml(status)}</span>
+              <span class="mealplan-day-pick-arrow" aria-hidden="true">›</span>
+            </span>
+          </button>`;
+        })
+        .join("")}
+    </div>`;
+  actions.innerHTML = cancel;
+}
+function assignMealPlanSlot(iso, mealKey, recipeId, { quiet = false } = {}) {
+  const recipe = findRecipeById(recipeId);
+  const meal = mealPlanMeal(mealKey);
+  if (!recipe || !meal || !isISODate(iso)) return;
+  state.mealPlan[iso] = { ...emptyMealDay(), ...state.mealPlan[iso], [mealKey]: recipeId };
+  saveMealPlan();
+  // Show the day that just changed.
+  selectedMealDate = iso;
+  renderMealPlan({ revealSelected: true });
+  renderDashboard();
+  if (!quiet)
+    showToast(`${recipe.name} added to ${relativeDayLabel(iso)} · ${meal.label.toLowerCase()}.`);
+}
+function removeMealPlanSlot(iso, mealKey) {
+  if (!state.mealPlan[iso]) return;
+  state.mealPlan[iso][mealKey] = null;
+  if (mealPlanMeals.every(({ key }) => !state.mealPlan[iso][key])) delete state.mealPlan[iso];
   saveMealPlan();
   renderMealPlan();
   renderDashboard();
+}
+
+// --- Plan a meal: choose day + meal, browse recipes, preview, then add. ------
+// Opened from the "Plan a meal" button and from an empty slot (pre-filled).
+let recipePickTarget = null; // { day: ISO date, meal }
+let recipePreviewId = null; // recipe shown in the preview step, if any
+function openRecipePicker(iso, mealKey) {
+  if (!mealPlanMeal(mealKey) || !isISODate(iso)) return;
+  recipePickTarget = { day: iso, meal: mealKey };
+  recipePreviewId = null;
+  recipePickMonth = iso.slice(0, 7);
+  recipePickCalOpen = false;
+  $("#recipe-pick-search").value = "";
+  renderRecipePicker();
+  $("#recipe-pick-dialog").showModal();
+  $("#recipe-pick-search").focus();
+}
+function renderRecipePicker() {
+  if (!recipePickTarget) return;
+  const { day, meal } = recipePickTarget;
+  const mealInfo = mealPlanMeal(meal);
+  renderRecipePickCalendar();
+  $("#recipe-pick-meals").innerHTML = mealPlanMeals
+    .map(
+      (item) =>
+        `<button type="button" class="meal-tab${item.key === meal ? " is-active" : ""}" data-recipe-pick-meal="${item.key}" aria-pressed="${item.key === meal}"><span aria-hidden="true">${item.icon}</span> ${item.label}</button>`,
+    )
+    .join("");
+  const current = plannedRecipe(day, meal);
+  $("#recipe-pick-slot").innerHTML = current
+    ? `<span class="recipe-pick-slot-taken">Currently “${escapeHtml(current.name)}” — adding will replace it.</span>`
+    : ["Today", "Tomorrow"].includes(relativeDayLabel(day))
+      ? `${relativeDayLabel(day)}'s ${mealInfo.label.toLowerCase()} is open.`
+      : `${mealInfo.label} on ${escapeHtml(relativeDayLabel(day))} is open.`;
+
+  const previewing = Boolean(recipePreviewId && findRecipeById(recipePreviewId));
+  $("#recipe-pick-browse").hidden = previewing;
+  $("#recipe-pick-preview").hidden = !previewing;
+  const addLabel = `Add to ${mealInfo.label.toLowerCase()} · ${relativeDayLabel(day)}`;
+  if (previewing) {
+    $("#recipe-pick-title").textContent = "Check the recipe";
+    $("#recipe-pick-preview").innerHTML = recipePreviewHtml(findRecipeById(recipePreviewId));
+    $("#recipe-pick-actions").innerHTML = `
+      <button type="button" class="button secondary" data-recipe-pick-back>‹ Back</button>
+      <button type="button" class="button primary" data-recipe-pick-confirm>${escapeHtml(addLabel)}</button>`;
+    return;
+  }
+  $("#recipe-pick-title").textContent = "Pick a recipe";
+  $("#recipe-pick-actions").innerHTML =
+    '<button type="submit" class="button secondary" value="cancel">Cancel</button>';
+  renderRecipePickList();
+}
+// A small month calendar for choosing the day. Days from today through the
+// planning range can be picked; a dot marks days whose chosen meal is taken.
+let recipePickMonth = ""; // "YYYY-MM" currently shown
+let recipePickCalOpen = false; // the calendar opens from the date button
+function renderRecipePickCalendar() {
+  const { day, meal } = recipePickTarget;
+  const dateLabel = ["Today", "Tomorrow"].includes(relativeDayLabel(day))
+    ? `${relativeDayLabel(day)} · ${dateFromISO(day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}`
+    : longDayLabel(day);
+  const toggle = `<button type="button" class="pick-cal-toggle${recipePickCalOpen ? " is-open" : ""}" data-recipe-pick-cal-toggle aria-expanded="${recipePickCalOpen}" aria-controls="recipe-pick-cal-panel">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
+      <span class="pick-cal-toggle-label"><small>Day</small>${escapeHtml(dateLabel)}</span>
+      <span class="pick-cal-toggle-hint">${recipePickCalOpen ? "Close" : "Change"}</span>
+    </button>`;
+  if (!recipePickCalOpen) {
+    $("#recipe-pick-cal").innerHTML = toggle;
+    return;
+  }
+  const first = todayISO();
+  const last = addDaysISO(first, MEALPLAN_RANGE_DAYS - 1);
+  const [year, month] = recipePickMonth.split("-").map(Number);
+  const start = new Date(year, month - 1, 1);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const offset = (start.getDay() + 6) % 7; // Monday-first weeks
+  const monthLabel = start.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const canPrev = `${recipePickMonth}-01` > first;
+  const canNext = localISO(new Date(year, month, 1)) <= last;
+  const cells = [];
+  for (let i = 0; i < offset; i += 1) cells.push('<span class="pick-cal-blank"></span>');
+  for (let date = 1; date <= daysInMonth; date += 1) {
+    const iso = localISO(new Date(year, month - 1, date));
+    const inRange = iso >= first && iso <= last;
+    const taken = Boolean(state.mealPlan[iso]?.[meal]);
+    const classes = [
+      "pick-cal-day",
+      iso === day ? "is-selected" : "",
+      isTodayISO(iso) ? "is-today" : "",
+      taken ? "is-taken" : "",
+    ].filter(Boolean).join(" ");
+    cells.push(
+      `<button type="button" class="${classes}" data-recipe-pick-day="${iso}" ${inRange ? "" : "disabled"} aria-pressed="${iso === day}" aria-label="${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? " (today)" : ""}${taken ? `, ${mealPlanMeal(meal).label.toLowerCase()} already planned` : ""}">${date}</button>`,
+    );
+  }
+  $("#recipe-pick-cal").innerHTML = `${toggle}
+    <div class="pick-cal-panel" id="recipe-pick-cal-panel">
+    <div class="pick-cal-head">
+      <button type="button" class="pick-cal-nav" data-recipe-pick-month="-1" aria-label="Previous month" ${canPrev ? "" : "disabled"}>‹</button>
+      <strong>${escapeHtml(monthLabel)}</strong>
+      <button type="button" class="pick-cal-nav" data-recipe-pick-month="1" aria-label="Next month" ${canNext ? "" : "disabled"}>›</button>
+    </div>
+    <div class="pick-cal-grid" role="group" aria-label="${escapeHtml(monthLabel)}">
+      ${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name) => `<span class="pick-cal-weekday" aria-hidden="true">${name.slice(0, 2)}</span>`).join("")}
+      ${cells.join("")}
+    </div>
+    </div>`;
+}
+function renderRecipePickList() {
+  const list = $("#recipe-pick-list");
+  if (state.recipesStatus === "loading") {
+    list.innerHTML = '<p class="recipe-pick-empty" role="status">Loading recipes…</p>';
+    return;
+  }
+  const query = normalized($("#recipe-pick-search").value);
+  // Recipes with any of your allergies never show here; recipes
+  // that break a diet do, tagged. Favorites first, then ones suited to the meal.
+  const entries = rankedRecipes()
+    .filter((item) => !item.diet.hidden)
+    .filter(({ recipe }) =>
+      !query ||
+      normalized(`${recipe.name} ${recipe.category} ${recipe.ingredients.join(" ")}`).includes(query),
+    )
+    .sort(
+      (a, b) =>
+        Number(isFavoriteRecipe(b.recipe.id)) - Number(isFavoriteRecipe(a.recipe.id)) ||
+        Number(guessMeal(b.recipe) === recipePickTarget.meal) -
+          Number(guessMeal(a.recipe) === recipePickTarget.meal),
+    );
+  list.innerHTML = entries.length
+    ? entries
+        .map(
+          ({ recipe, missing, diet }) => `
+        <li>
+          <button type="button" class="recipe-pick-item" data-pick-recipe="${escapeHtml(recipe.id)}" aria-label="See ${escapeHtml(recipe.name)}">
+            <span class="recipe-pick-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=200&q=70")}')"></span>
+            <span class="recipe-pick-text">
+              <strong>${isFavoriteRecipe(recipe.id) ? '<span class="recipe-pick-heart" aria-label="Favorite">♥</span> ' : ""}${escapeHtml(recipe.name)}</strong>
+              <small>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category || "Meal")} · ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}</small>
+              ${diet.flagged ? `<span class="diet-flags">${dietFlagsHtml(diet)}</span>` : ""}
+            </span>
+            <span class="recipe-pick-chevron" aria-hidden="true">›</span>
+          </button>
+        </li>`,
+        )
+        .join("")
+    : `<p class="recipe-pick-empty">${query ? "No recipes match that search." : "No recipes fit your preferences yet."}</p>`;
+}
+// The box before each recipe ingredient: ticked when it's in your kitchen,
+// empty when you still need to get it. Screen readers get the words instead.
+function ingredientMark(have) {
+  return `<span class="ing-mark${have ? " is-have" : ""}" aria-hidden="true">${have ? "✓" : ""}</span><span class="visually-hidden">${have ? "In your kitchen: " : "Need to get: "}</span>`;
+}
+// What's in a recipe, compactly: photo, facts, ingredients (with what's on
+// hand ticked) and steps — enough to decide before adding it to the plan.
+function recipePreviewHtml(recipe) {
+  const pantry = availableNames();
+  const { hits } = recipeMatch(recipe);
+  const diet = checkRecipe(recipe, state.prefs);
+  const facts = [
+    recipeTimeLabel(recipe),
+    recipe.servings ? `${recipe.servings} servings` : "",
+    recipe.calories ? `${formatNumber(recipe.calories)} kcal / serving` : "",
+    recipe.category || "",
+  ].filter(Boolean);
+  const ingredients = recipe.ingredients.length
+    ? `<ul class="recipe-pick-ingredients">${recipe.ingredients
+        .map((ingredient) => {
+          const have = pantry.has(normalized(ingredient));
+          return `<li class="${have ? "is-have" : ""}">${ingredientMark(have)}${escapeHtml(ingredient)}</li>`;
+        })
+        .join("")}</ul>`
+    : '<p class="ingredient-empty">No ingredients are listed for this recipe.</p>';
+  const steps = recipe.steps?.length
+    ? `<ol class="recipe-pick-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>`
+    : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
+  return `
+    <div class="recipe-pick-hero" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=900&q=80")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
+    <div class="recipe-pick-preview-head">
+      <h3>${escapeHtml(recipe.name)}</h3>
+      ${favoriteRecipeButton(recipe.id, "recipe-favorite-detail")}
+    </div>
+    <p class="recipe-pick-facts">${facts.map(escapeHtml).join(" · ")}</p>
+    ${recipe.description ? `<p class="recipe-pick-desc">${escapeHtml(recipe.description)}</p>` : ""}
+    ${diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}
+    <h4>Ingredients <small>${recipe.ingredients.length ? `you have ${hits.length} of ${recipe.ingredients.length}` : ""}</small></h4>
+    ${ingredients}
+    <details class="recipe-pick-steps-wrap">
+      <summary>Steps (${recipe.steps?.length || 0})</summary>
+      ${steps}
+    </details>`;
 }
 function preferenceCount() {
-  return state.prefs.diets.length + state.prefs.allergies.length;
+  return (
+    state.prefs.diets.length +
+    state.prefs.allergies.length +
+    (state.prefs.customAllergies?.length ?? 0)
+  );
+}
+// How to describe recipes hidden for allergens (built-in or typed in).
+function blockedReason() {
+  return "your allergens";
+}
+// The typed-in ("Something else?") allergies an ingredient name contains.
+function customAllergiesIn(name) {
+  return (state.prefs.customAllergies ?? []).filter((term) =>
+    matchesCustomAllergy(term, name),
+  );
 }
 function preferenceSummary() {
   const parts = [];
   if (state.prefs.diets.length)
     parts.push(state.prefs.diets.map(dietLabel).join(", "));
-  if (state.prefs.allergies.length)
-    parts.push(
-      `avoiding ${state.prefs.allergies.map((id) => allergenLabel(id).toLowerCase()).join(", ")}`,
-    );
+  const avoiding = [
+    ...state.prefs.allergies.map((id) => allergenLabel(id).toLowerCase()),
+    ...(state.prefs.customAllergies ?? []),
+  ];
+  if (avoiding.length) parts.push(`avoiding ${avoiding.join(", ")}`);
   const text = parts.join(" · ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -769,6 +1256,7 @@ function dietFlagsHtml(diet) {
 }
 
 function render() {
+  renderMyRecipes();
   renderDashboard();
   renderProfile();
   renderInventory();
@@ -783,7 +1271,7 @@ function shoppingRemainingCount() {
   return state.shoppingList.filter((item) => !item.checked).length;
 }
 function plannedMealCount() {
-  return Object.values(state.mealPlan).filter(Boolean).length;
+  return plannedRecipeIds().length;
 }
 function renderDashboard() {
   $("#inventory-badge").textContent = `${state.inventory.length} Items`;
@@ -795,8 +1283,7 @@ function renderDashboard() {
   $("#nav-count").textContent = state.inventory.length;
   $("#shopping-nav-count").textContent = shoppingRemainingCount();
   $("#mealplan-nav-count").textContent = plannedMealCount();
-  $("#favorites-badge").textContent =
-    `${state.favorites.recipes.length + state.favorites.shopping.length} Saved`;
+  $("#favorites-badge").textContent = `${favoriteCount()} Saved`;
   renderExpiryCard();
   $("#recipe-badge").textContent =
     `${rankedRecipes().filter((item) => item.diet.fits && item.hits.length > 0).length} Available`;
@@ -845,18 +1332,37 @@ function renderHeroCarousel() {
   const image =
     suggested?.recipe.image ||
     "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1000&q=85";
-  const slides = [
-    `
+  // The next planned meal, starting from today and wrapping round the week.
+  const nextPlanned = upcomingDates(MEALPLAN_RANGE_DAYS)
+    .flatMap((iso) =>
+      mealPlanMeals.map((meal) => ({ iso, meal, recipe: plannedRecipe(iso, meal.key) })),
+    )
+    .find((entry) => entry.recipe);
+  const planSlide = nextPlanned
+    ? `
       <article class="featured-recipe">
-        <div class="featured-photo" role="img" aria-label="Meal planning" style="background-image:url('${image}')"></div>
+        <div class="featured-photo" role="img" aria-label="${escapeHtml(nextPlanned.recipe.name)}" style="background-image:url('${escapeHtml(nextPlanned.recipe.image || image)}')"></div>
+        <div class="featured-copy">
+          <div class="featured-kickers"><span class="pantry-match">UP NEXT</span><span>${escapeHtml(relativeDayLabel(nextPlanned.iso))} · ${nextPlanned.meal.label}</span></div>
+          <h2>${escapeHtml(nextPlanned.recipe.name)}</h2>
+          <p class="featured-ingredients">${plannedMealCount()} meal${plannedMealCount() === 1 ? "" : "s"} planned in the next 7 days.</p>
+          <button class="button cook-button" data-go="mealplan">See your meal plan ↗</button>
+        </div>
+      </article>
+    `
+    : `
+      <article class="featured-recipe">
+        <div class="featured-photo" role="img" aria-label="Meal planning" style="background-image:url('${escapeHtml(image)}')"></div>
         <div class="featured-copy">
           <div class="featured-kickers"><span class="pantry-match">YOUR PLANNED</span><span>Meal planning</span></div>
           <h2>No meals planned yet</h2>
-          <p class="featured-ingredients">Plan recipes for the week and keep your household on the same page.</p>
-          <button class="button cook-button" data-go="recipes">Plan your first meal ↗</button>
+          <p class="featured-ingredients">Plan breakfast, lunch and dinner for the week and keep your household on the same page.</p>
+          <button class="button cook-button" data-go="mealplan">Plan your first meal ↗</button>
         </div>
       </article>
-    `,
+    `;
+  const slides = [
+    planSlide,
     state.recipesStatus === "loading"
       ? `<article class="featured-recipe"><div class="featured-empty" role="status">Loading recipe ideas…</div></article>`
       : state.recipesStatus === "error"
@@ -864,7 +1370,7 @@ function renderHeroCarousel() {
         : suggested
       ? `
         <article class="featured-recipe featured-recipe--suggested">
-          <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${image}')"></div>
+          <div class="featured-photo" role="img" aria-label="${escapeHtml(suggested.recipe.name)}" style="background-image:url('${escapeHtml(image)}')"></div>
           <div class="featured-copy">
             <div class="featured-kickers"><span class="pantry-match">${suggested.recipe.ingredients.length ? `${suggested.percent}% PANTRY MATCH` : "NO INGREDIENT LIST"}</span><span>A suggestion</span>${suggested.expiring.length ? `<span class="recipe-expiring">⏳ ${escapeHtml(expiringUseLabel(suggested.expiring))}</span>` : ""}${dietFlagsHtml(suggested.diet)}</div>
             <h2>${escapeHtml(suggested.recipe.name)}</h2>
@@ -884,7 +1390,7 @@ function renderHeroCarousel() {
         }</div></article>`,
     `
       <article class="featured-recipe future-slide">
-        <div class="featured-photo" role="img" aria-label="Recipe ideas" style="background-image:url('${image}')"></div>
+        <div class="featured-photo" role="img" aria-label="Recipe ideas" style="background-image:url('${escapeHtml(image)}')"></div>
         <div class="featured-copy">
           <div class="featured-kickers"><span class="pantry-match">MORE TO COME</span><span>CookItUp inspiration</span></div>
           <h2>Your next idea is on its way.</h2>
@@ -1104,10 +1610,12 @@ function renderInventory() {
                 <button type="button" class="storage-row-name" data-edit="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">
                   <span class="storage-row-emoji">${emojiFor(item.name)}</span>
                   <span>${escapeHtml(item.name)}</span>
+                  ${customAllergiesIn(item.name).length ? `<span class="avoid-tag" title="Matches one of your allergies" aria-label="Matches one of your allergies">⚠</span>` : ""}
                 </button>
                 <div class="storage-row-expiry">${expiryBadgeCompact(item)}</div>
                 <div class="storage-row-end">
                   <div class="storage-row-qty">${splitQty(item.quantity, item.unit)}</div>
+                  ${favoriteIngredientButton(item.name, "favorite-toggle favorite-toggle--row")}
                   <div class="storage-row-actions">
                     <button class="add-shopping-item" data-add-shopping="${escapeHtml(item.id)}" aria-label="Add ${escapeHtml(item.name)} to shopping list" title="Add to shopping list">+</button>
                     <button class="edit-item" data-edit="${escapeHtml(item.id)}" aria-label="Edit ${escapeHtml(item.name)}">✎</button>
@@ -1169,7 +1677,7 @@ function shoppingRowHtml(item) {
         <strong>${escapeHtml(item.name)}</strong>
         ${item.note ? `<span class="shopping-row-meta">${escapeHtml(item.note)}</span>` : ""}
       </div>
-      ${favoriteShoppingButton(item.id)}
+      ${favoriteShoppingButton(item.name)}
     </li>`;
 }
 function renderShoppingList() {
@@ -1185,43 +1693,140 @@ function renderShoppingList() {
   $("#shopping-list-auto").innerHTML = auto.length ? auto.map(shoppingRowHtml).join("") : empty;
   $("#shopping-list-seasonings").innerHTML = seasonings.length ? seasonings.map(shoppingRowHtml).join("") : empty;
   $("#shopping-list-manual").innerHTML = manual.length ? manual.map(shoppingRowHtml).join("") : empty;
+  renderShoppingFavorites();
 }
-function renderMealPlan() {
+// The collapsible "Your favorites" section under the shopping list: favorite
+// ingredients (one tap to put them on the list) and favorite list items.
+function renderShoppingFavorites() {
+  // An item favorited both ways is listed once, as an ingredient.
+  const ingredientKeys = new Set(state.favorites.ingredients.map(normalized));
+  const rows = [
+    ...state.favorites.ingredients.map(favoriteIngredientRowHtml),
+    ...state.favorites.shopping
+      .filter((name) => !ingredientKeys.has(normalized(name)))
+      .map(favoriteShoppingRowHtml),
+  ];
+  $("#shopping-favorites-count").textContent = rows.length;
+  $("#shopping-favorite-list").innerHTML = rows.length
+    ? rows.join("")
+    : '<li class="shopping-empty">No favorites yet. Tap the ♡ next to an ingredient in your inventory, or an item on this list.</li>';
+}
+// The day whose meals are shown under the calendar strip.
+let selectedMealDate = todayISO();
+function renderMealPlan({ revealSelected = false } = {}) {
+  const dates = upcomingDates(MEALPLAN_RANGE_DAYS);
+  if (!dates.includes(selectedMealDate)) selectedMealDate = dates[0];
   const planned = plannedMealCount();
-  $("#mealplan-summary").textContent =
-    `${planned} meal${planned === 1 ? "" : "s"} planned, ${7 - planned} day${7 - planned === 1 ? "" : "s"} open.`;
-  $("#mealplan-week").innerHTML = mealPlanDays
-    .map((day) => {
-      const recipe = findRecipeById(state.mealPlan[day.key]);
+  $("#mealplan-summary").textContent = planned
+    ? `${planned} meal${planned === 1 ? "" : "s"} planned in the next 7 days.`
+    : "Nothing planned for the next 7 days yet.";
+
+  // Calendar strip: one cell per day, with a dot per planned meal.
+  const strip = $("#mealplan-strip");
+  const scroll = strip.scrollLeft;
+  strip.innerHTML = dates
+    .map((iso) => {
+      const date = dateFromISO(iso);
+      const count = mealPlanMeals.filter(({ key }) => state.mealPlan[iso]?.[key]).length;
+      const selected = iso === selectedMealDate;
+      const startsMonth = date.getDate() === 1 && iso !== dates[0];
+      const dots = mealPlanMeals
+        .map(
+          ({ key, label }) =>
+            `<span class="mealplan-dot mealplan-dot--${key}${state.mealPlan[iso]?.[key] ? " is-planned" : ""}" title="${label}"></span>`,
+        )
+        .join("");
+      return `<button type="button" class="mealplan-date${selected ? " is-selected" : ""}${isTodayISO(iso) ? " is-today" : ""}${startsMonth ? " starts-month" : ""}" data-meal-date="${iso}" aria-pressed="${selected}" aria-label="${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? " (today)" : ""}: ${count ? `${count} of 3 meals planned` : "nothing planned"}">
+        <span class="mealplan-date-weekday">${isTodayISO(iso) ? "Today" : date.toLocaleDateString("en-US", { weekday: "short" })}</span>
+        <span class="mealplan-date-num">${date.getDate()}</span>
+        <span class="mealplan-date-dots" aria-hidden="true">${dots}</span>
+      </button>`;
+    })
+    .join("");
+  strip.scrollLeft = scroll;
+  if (revealSelected) {
+    strip.querySelector(".mealplan-date.is-selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  updateMealPlanMonth();
+
+  // The selected day: breakfast, lunch and dinner.
+  const iso = selectedMealDate;
+  const dayCount = mealPlanMeals.filter(({ key }) => state.mealPlan[iso]?.[key]).length;
+  const slots = mealPlanMeals
+    .map((meal) => {
+      const recipe = plannedRecipe(iso, meal.key);
+      const label = `<p class="mealplan-meal-label"><span aria-hidden="true">${meal.icon}</span> ${meal.label}</p>`;
       if (!recipe) {
-        return `<article class="mealplan-day">
-          <p class="mealplan-day-label">${escapeHtml(day.label)}</p>
-          <button class="mealplan-slot mealplan-slot--empty" type="button" data-go="recipes">
-            ＋ Add recipe
+        return `<div class="mealplan-meal">
+          ${label}
+          <button class="mealplan-slot mealplan-slot--empty" type="button" data-mealplan-add="${iso}:${meal.key}" aria-label="Add ${meal.label.toLowerCase()} for ${escapeHtml(longDayLabel(iso))}">
+            ＋ Add ${meal.label.toLowerCase()}
           </button>
-        </article>`;
+        </div>`;
       }
-      return `<article class="mealplan-day">
-        <p class="mealplan-day-label">${escapeHtml(day.label)}</p>
+      return `<div class="mealplan-meal">
+        ${label}
         <div class="mealplan-slot is-filled">
-          <span
-            class="mealplan-slot-photo"
-            style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80"}')"
-          ></span>
-          <div>
-            <strong>${escapeHtml(recipe.name)}</strong>
-            <span>${escapeHtml(recipe.category || "Meal")} · ${recipe.time} mins</span>
-          </div>
+          <button type="button" class="mealplan-slot-open" data-recipe="${escapeHtml(recipe.id)}" aria-label="Open ${escapeHtml(recipe.name)}">
+            <span class="mealplan-slot-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=300&q=80")}')"></span>
+            <span class="mealplan-slot-text">
+              <strong>${escapeHtml(recipe.name)}</strong>
+              <small>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category || "Meal")}</small>
+            </span>
+          </button>
           <button
             type="button"
             class="mealplan-slot-remove"
-            data-mealplan-remove="${day.key}"
-            aria-label="Remove ${escapeHtml(recipe.name)} from ${escapeHtml(day.label)}"
+            data-mealplan-remove="${iso}:${meal.key}"
+            aria-label="Remove ${escapeHtml(recipe.name)} from ${escapeHtml(longDayLabel(iso))} ${meal.label.toLowerCase()}"
           >×</button>
         </div>
-      </article>`;
+      </div>`;
     })
     .join("");
+  $("#mealplan-detail").innerHTML = `
+    <div class="mealplan-detail-head">
+      <h2>${escapeHtml(longDayLabel(iso))}${isTodayISO(iso) ? ' <em class="today-pill">Today</em>' : ""}</h2>
+      <span class="mealplan-detail-count">${dayCount} of 3 meals planned</span>
+    </div>
+    <div class="mealplan-meals">${slots}</div>`;
+}
+// The month label follows whichever day is at the left edge of the strip.
+function updateMealPlanMonth() {
+  const strip = $("#mealplan-strip");
+  const cells = [...strip.querySelectorAll("[data-meal-date]")];
+  const first =
+    cells.find((cell) => cell.offsetLeft + cell.offsetWidth / 2 >= strip.scrollLeft) || cells[0];
+  if (!first) return;
+  $("#mealplan-month").textContent = dateFromISO(first.dataset.mealDate).toLocaleDateString(
+    "en-US",
+    { month: "long", year: "numeric" },
+  );
+  $("#mealplan-prev").disabled = strip.scrollLeft <= 2;
+  $("#mealplan-next").disabled =
+    strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
+}
+// One favorite ingredient: whether it's in stock right now, plus a one-tap
+// way to put it on the shopping list.
+function favoriteIngredientRowHtml(name) {
+  const key = normalized(name);
+  const stocked = state.inventory.filter(
+    (item) => normalized(item.name) === key && Number(item.quantity) > 0,
+  );
+  const onList = state.shoppingList.some((item) => normalized(item.name) === key);
+  const status = stocked.length
+    ? `In stock · ${stocked.map((item) => `${formatNumber(item.quantity)}${item.unit ? ` ${item.unit}` : ""}`).join(", ")}`
+    : "Not in your kitchen right now";
+  return `
+    <li class="shopping-row favorite-ingredient-row${stocked.length ? "" : " is-out"}">
+      <span class="favorite-ingredient-emoji" aria-hidden="true">${emojiFor(name)}</span>
+      <div class="shopping-row-body">
+        <strong>${escapeHtml(name)}</strong>
+        <span class="shopping-row-meta">${escapeHtml(status)}</span>
+      </div>
+      <button type="button" class="button secondary favorite-ingredient-shop" data-add-shopping-name="${escapeHtml(name)}" ${onList ? "disabled" : ""}>${onList ? "✓ On list" : "＋ Shopping list"}</button>
+      ${favoriteIngredientButton(name)}
+    </li>`;
 }
 // Pulls together whatever recipes and shopping items have been starred, so
 // they're all visible in one place instead of spread across their own pages.
@@ -1231,22 +1836,29 @@ function renderFavorites() {
     const entries = state.favorites.recipes
       .map(findRecipeById)
       .filter(Boolean)
-      .map((recipe) => ({
-        recipe,
-        ...recipeMatch(recipe),
-        diet: checkRecipe(recipe, state.prefs),
-      }));
+      .map((recipe) => {
+        const match = recipeMatch(recipe);
+        return {
+          recipe,
+          ...match,
+          expiring: expiringItemsUsed(match.hits, state.inventory),
+          diet: checkRecipe(recipe, state.prefs),
+        };
+      });
     recipeGrid.innerHTML = entries.length
       ? entries.map(recipeCardHtml).join("")
       : '<div class="recipe-state"><strong>No favorite recipes yet.</strong><p>Tap the ♡ on any recipe to save it here.</p></div>';
   }
+  const ingredientList = $("#favorite-ingredient-list");
+  if (ingredientList) {
+    ingredientList.innerHTML = state.favorites.ingredients.length
+      ? state.favorites.ingredients.map(favoriteIngredientRowHtml).join("")
+      : '<li class="shopping-empty">No favorite ingredients yet. Tap the ♡ next to anything in your inventory.</li>';
+  }
   const shoppingList = $("#favorite-shopping-list");
   if (shoppingList) {
-    const items = state.favorites.shopping
-      .map((id) => state.shoppingList.find((item) => item.id === id))
-      .filter(Boolean);
-    shoppingList.innerHTML = items.length
-      ? items.map(shoppingRowHtml).join("")
+    shoppingList.innerHTML = state.favorites.shopping.length
+      ? state.favorites.shopping.map(favoriteShoppingRowHtml).join("")
       : '<li class="shopping-empty">No favorite shopping items yet.</li>';
   }
 }
@@ -1408,9 +2020,76 @@ async function generateAISubstitutions() {
   }
   renderAISubstitutions();
 }
+// TikTok's embedded player refuses pages that aren't on https (Live Server
+// on 127.0.0.1 or localhost included).
+function tiktokCanEmbed() {
+  return window.location.protocol === "https:";
+}
+
+// The video's own TikTok page, for the small window.
+function tiktokWatchUrl(recipe) {
+  return /^https:\/\/www\.tiktok\.com\/@[\w.]{1,40}\/video\/\d{8,25}$/.test(recipe.sourceUrl ?? "")
+    ? recipe.sourceUrl
+    : `https://www.tiktok.com/@/video/${recipe.video.id}`;
+}
+
+// Opens a TikTok video in a small window on the right of the screen, so the
+// recipe stays readable next to it.
+document.addEventListener("click", (event) => {
+  const opener = event.target.closest("[data-open-tiktok]");
+  if (!opener) return;
+  const url = opener.dataset.openTiktok;
+  if (!/^https:\/\/www\.tiktok\.com\//.test(url)) return;
+  event.preventDefault();
+  const width = 420;
+  const height = Math.min(820, window.screen.availHeight - 40);
+  const left = Math.max(0, window.screenX + window.outerWidth - width - 16);
+  const top = Math.max(0, window.screenY + 40);
+  window.open(url, "_blank", `popup,noopener,noreferrer,width=${width},height=${height},left=${left},top=${top}`);
+});
+
+// The left side of the recipe popup: the photo with time, servings and
+// calories, or for a recipe saved from TikTok, the video in TikTok's own
+// player (the same details then sit under it so they don't cover the
+// player's controls).
+function recipeVisualHtml(recipe, servingCount, calorieCount) {
+  const time = recipe.time === null || recipe.time === undefined ? "Time not listed" : `${recipe.time} minutes`;
+  const calories = calorieCount === null || calorieCount === undefined
+    ? "Calories not listed"
+    : `${formatNumber(calorieCount)} kcal per serving`;
+  const servings = `<span id="photo-servings">♧ &nbsp;${recipe.mine && !recipe.servings ? "Servings not listed" : `${servingCount} servings`}</span>`;
+  if (recipe.video?.provider === "tiktok" && /^\d{8,25}$/.test(recipe.video.id)) {
+    const by = recipe.author ? ` from ${recipe.author}` : "";
+    const watchUrl = tiktokWatchUrl(recipe);
+    const meta = `<div class="recipe-video-meta"><span>◷ &nbsp;${time}</span>${servings}<span>♨ &nbsp;${calories}</span><a href="${escapeHtml(watchUrl)}" data-open-tiktok="${escapeHtml(watchUrl)}" target="_blank" rel="noopener noreferrer">Open in a small window ↗</a></div>`;
+    // TikTok's player only plays on a published https site. On a page
+    // served from this computer (Live Server) it shows "Watch on TikTok",
+    // so there the video opens in a small window beside the recipe instead.
+    if (!tiktokCanEmbed()) {
+      return `<div class="recipe-visual recipe-visual--video">
+        <button type="button" class="recipe-video-poster" data-open-tiktok="${escapeHtml(watchUrl)}"${recipe.image ? ` style="background-image:url('${escapeHtml(recipe.image)}')"` : ""} aria-label="${escapeHtml(`Play the TikTok video${by} in a small window`)}">
+          <span class="recipe-video-play" aria-hidden="true">▶</span>
+          <span class="recipe-video-label">Play the video</span>
+        </button>
+        <p class="recipe-video-note">TikTok only plays videos inside other sites once they're published on https, so for now it opens in a small window you can keep beside the recipe.</p>
+        ${meta}
+      </div>`;
+    }
+    return `<div class="recipe-visual recipe-visual--video">
+        <iframe class="recipe-video" src="https://www.tiktok.com/player/v1/${recipe.video.id}?rel=0&music_info=0&description=0&closed_caption=1" title="${escapeHtml(`TikTok video${by}: ${recipe.name}`)}" allow="fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        ${meta}
+      </div>`;
+  }
+  return `<div class="recipe-visual">
+        <div class="detail-photo" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85")}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
+        <span class="recipe-time-badge">◷ &nbsp;${time}</span>
+        <div class="recipe-photo-meta">${servings}<span>♨ &nbsp;${calories}</span></div>
+      </div>`;
+}
+
 // Shared recipe-card markup for the Recipes grid and the Favorites page.
 function recipeCardHtml({ recipe, hits, missing, diet, expiring = [] }) {
-  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80"}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}</div><div class="recipe-body"><h3>${escapeHtml(recipe.name)}</h3>${expiring.length ? `<p class="recipe-expiring">⏳ ${escapeHtml(expiringUseLabel(expiring))}</p>` : ""}<p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
+  return `<article class="recipe-card${diet.hidden ? " recipe-card--allergen" : ""}" data-recipe="${escapeHtml(recipe.id)}" role="button" tabindex="0" aria-label="${escapeHtml(recipe.name)}${diet.hidden || diet.flagged ? ` (${[...diet.allergens.map((id) => `contains ${allergenLabel(id).toLowerCase()}`), ...diet.dietConflicts.map((id) => `not ${dietLabel(id).toLowerCase()}`)].join(", ")})` : ""}, ${recipe.ingredients.length === 0 ? "no ingredients listed" : missing ? `${missing} to get` : "ready to make"}"><div class="recipe-cover" style="background-image:url('${escapeHtml(recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=700&q=80")}')"><span class="recipe-badge">${recipe.ingredients.length === 0 ? "No ingredients listed" : missing ? `${missing} to get` : "Ready to make"}</span>${favoriteRecipeButton(recipe.id)}${recipe.mine ? `<button type="button" class="recipe-edit" data-edit-my-recipe="${escapeHtml(recipe.id)}" aria-label="Edit ${escapeHtml(recipe.name)}">✎ Edit</button>` : ""}</div><div class="recipe-body">${recipe.mine ? `<span class="recipe-mine">${recipe.source === "web" ? `From ${escapeHtml(recipe.author || sourceSite(recipe.sourceUrl))}` : "Your recipe"}</span>` : ""}<h3 title="${escapeHtml(recipe.name)}">${escapeHtml(recipe.name)}</h3>${expiring.length ? `<p class="recipe-expiring">⏳ ${escapeHtml(expiringUseLabel(expiring))}</p>` : ""}<p>${escapeHtml(recipe.description || "No description available.")}</p>${diet.hidden || diet.flagged ? `<div class="diet-flags">${dietFlagsHtml(diet)}</div>` : ""}<div class="recipe-tags"><span>${recipeTimeLabel(recipe)} · ${escapeHtml(recipe.category)}</span><span class="tag-score">${recipe.ingredients.length ? `${hits.length}/${recipe.ingredients.length} ingredients` : "No ingredients listed"}</span></div></div></article>`;
 }
 // The strip above the recipe grid: what's filtered, and the show/hide option.
 function renderRecipeNotice(outside) {
@@ -1428,7 +2107,7 @@ function renderRecipeNotice(outside) {
       ? `${dietCount} ${dietCount === 1 ? "doesn't" : "don't"} fit your diet`
       : "",
     allergenCount
-      ? `${allergenCount} ${allergenCount === 1 ? "has" : "have"} your allergens`
+      ? `${allergenCount} ${allergenCount === 1 ? "has" : "have"} ${blockedReason()}`
       : "",
   ]
     .filter(Boolean)
@@ -1460,10 +2139,19 @@ function buildPreferenceOptions() {
     option("diets", item, `<small>${escapeHtml(item.hint)}</small>`),
   ).join("");
 }
+function renderCustomAllergies() {
+  $("#custom-allergy-list").innerHTML = (state.prefs.customAllergies ?? [])
+    .map(
+      (term) =>
+        `<li class="custom-allergy"><span>${escapeHtml(term)}</span><button type="button" class="custom-allergy-remove" data-remove-allergy="${escapeHtml(term)}" aria-label="Remove ${escapeHtml(term)}">×</button></li>`,
+    )
+    .join("");
+}
 function renderPreferences() {
   document.querySelectorAll("[data-pref-kind]").forEach((input) => {
     input.checked = state.prefs[input.dataset.prefKind].includes(input.value);
   });
+  renderCustomAllergies();
   const all = rankedRecipes();
   const hidden = all.filter((item) => item.diet.hidden).length;
   const flagged = all.filter((item) => item.diet.flagged).length;
@@ -1473,7 +2161,7 @@ function renderPreferences() {
     ? preferenceSummary()
     : "No preferences set yet";
   $("#pref-summary").textContent = count
-    ? `${fits} of ${all.length} recipes fit you${flagged ? `; ${flagged} ${flagged === 1 ? "doesn't" : "don't"} fit your diet` : ""}${hidden ? `; ${hidden} ${hidden === 1 ? "has" : "have"} your allergens` : ""}.`
+    ? `${fits} of ${all.length} recipes fit you${flagged ? `; ${flagged} ${flagged === 1 ? "doesn't" : "don't"} fit your diet` : ""}${hidden ? `; ${hidden} ${hidden === 1 ? "has" : "have"} ${blockedReason()}` : ""}.`
     : `All ${all.length} recipes are shown. Pick anything that applies to you above.`;
   $("#clear-preferences").disabled = count === 0;
   $("#diet-setting-summary").textContent = count
@@ -1718,7 +2406,7 @@ function openRecipe(id) {
       ? `<div class="diet-flags diet-flags--detail">${dietFlagsHtml(diet)}</div>`
       : "";
   const ingredientLine = (ingredient) => {
-    const mark = availableNames().has(normalized(ingredient)) ? "✓" : "○";
+    const mark = ingredientMark(availableNames().has(normalized(ingredient)));
     const note = diet.ingredientNotes.get(ingredient);
     const flags = note
       ? [
@@ -1732,11 +2420,15 @@ function openRecipe(id) {
           ),
         ].join("")
       : "";
-    // Amount is filled in by updateServings() so it can change with servings.
+    // With servings, the amount is filled in by updateServings() so it can
+    // change with them; without, it's shown as written.
+    const written = recipe.amounts?.[ingredient];
     const amount = scalable
       ? `<span class="ingredient-amount" data-amount-for="${escapeHtml(ingredient)}"></span> `
-      : "";
-    return `${mark} ${amount}${escapeHtml(ingredient)}${flags}`;
+      : written
+        ? `<span class="ingredient-amount">${escapeHtml(String(formatAmount(written.quantity, written.unit)))}</span> `
+        : "";
+    return `${mark}${amount}${escapeHtml(ingredient)}${flags}`;
   };
   const ingredientList = (ingredients, className = "") =>
     `<ul class="detail-ingredients ${className}">${ingredients
@@ -1758,9 +2450,11 @@ function openRecipe(id) {
       : '<p class="ingredient-empty">None of these ingredients are in your inventory yet.</p>';
   const stepsContent = recipe.steps.length
     ? `<ol class="detail-steps">${recipe.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}</ol>`
-    : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
+    : recipe.video
+      ? '<p class="ingredient-empty">The steps are in the video. Play it alongside the ingredients.</p>'
+      : '<p class="ingredient-empty">No cooking steps are listed for this recipe.</p>';
   const servingCount = Number(recipe.servings || 2);
-  const calorieCount = Number(recipe.calories || 400);
+  const calorieCount = recipe.mine ? recipe.calories : Number(recipe.calories || 400);
   const servingsControl = scalable
     ? `<div class="servings-control" role="group" aria-labelledby="servings-label">
           <span class="servings-label" id="servings-label">Servings</span>
@@ -1775,11 +2469,7 @@ function openRecipe(id) {
     </div>`;
   $("#recipe-detail").innerHTML =
     `<button class="icon-button close-detail" aria-label="Close recipe">×</button>
-      <div class="recipe-visual">
-        <div class="detail-photo" style="background-image:url('${recipe.image || "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1100&q=85"}')" role="img" aria-label="${escapeHtml(recipe.name)}"></div>
-        <span class="recipe-time-badge">◷ &nbsp;${recipe.time} minutes</span>
-        <div class="recipe-photo-meta"><span id="photo-servings">♧ &nbsp;${servingCount} servings</span><span>♨ &nbsp;${formatNumber(calorieCount)} kcal per serving</span></div>
-      </div>
+      ${recipeVisualHtml(recipe, servingCount, calorieCount)}
       <div class="recipe-content">
         <header class="recipe-summary">
           <div class="recipe-summary-top">
@@ -1794,7 +2484,9 @@ function openRecipe(id) {
             <button type="button" class="button secondary" data-action="add-to-mealplan">
               + Add to meal plan
             </button>
+            ${recipe.mine ? `<button type="button" class="button secondary" data-edit-my-recipe="${escapeHtml(recipe.id)}">✎ Edit recipe</button>` : ""}
           </div>
+          ${recipe.sourceUrl ? `<p class="recipe-source">From <a href="${escapeHtml(recipe.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(recipe.author ? `${recipe.author}${recipe.video ? " on TikTok" : ` · ${sourceSite(recipe.sourceUrl)}`}` : sourceSite(recipe.sourceUrl))}</a></p>` : ""}
           ${servingsControl}
           ${recipeActions}
         </header>
@@ -1838,9 +2530,37 @@ document.addEventListener("click", (event) => {
     void loadData();
     return;
   }
+  // Handled by the My recipes listener; don't also open the card.
+  if (event.target.closest("[data-edit-my-recipe]")) return;
   const favoriteRecipeBtn = event.target.closest("[data-favorite-recipe]");
   if (favoriteRecipeBtn) {
     toggleFavoriteRecipe(favoriteRecipeBtn.dataset.favoriteRecipe);
+    return;
+  }
+  const favoriteIngredientBtn = event.target.closest("[data-favorite-ingredient]");
+  if (favoriteIngredientBtn) {
+    toggleFavoriteIngredient(favoriteIngredientBtn.dataset.favoriteIngredient);
+    return;
+  }
+  const addShoppingByName = event.target.closest("[data-add-shopping-name]");
+  if (addShoppingByName) {
+    const name = addShoppingByName.dataset.addShoppingName;
+    // Already on the list but checked off: put it back instead of adding twice.
+    const existing = state.shoppingList.find((item) => normalized(item.name) === normalized(name));
+    let added = false;
+    if (existing?.checked) {
+      existing.checked = false;
+      saveShoppingList();
+      added = true;
+    } else if (!existing) {
+      added = addShoppingByName.dataset.addShoppingSource === "manual"
+        ? addToShoppingList(name, "", "manual")
+        : addToShoppingList(name, "From your favorites", "pantry");
+    }
+    renderShoppingList();
+    renderFavorites();
+    renderDashboard();
+    showToast(added ? `${name} added to your shopping list.` : `${name} is already on your shopping list.`);
     return;
   }
   const favoriteShoppingBtn = event.target.closest("[data-favorite-shopping]");
@@ -1861,10 +2581,79 @@ document.addEventListener("click", (event) => {
   if (event.target.closest('[data-action="add-to-mealplan"]')) {
     openMealPlanPicker();
   }
-  const mealPlanDay = event.target.closest("[data-mealplan-day]");
-  if (mealPlanDay) assignMealPlanDay(mealPlanDay.dataset.mealplanDay);
+  const pickDay = event.target.closest("[data-mealplan-day]");
+  if (pickDay) {
+    mealPickDay = pickDay.dataset.mealplanDay;
+    renderMealPlanPicker();
+    $(`[data-mealplan-pick-meal="${mealPickMeal}"]`)?.focus();
+  }
+  const pickMeal = event.target.closest("[data-mealplan-pick-meal]");
+  if (pickMeal && mealPickDay) {
+    mealPickMeal = pickMeal.dataset.mealplanPickMeal;
+    assignMealPlanSlot(mealPickDay, mealPickMeal, openRecipeId, { quiet: true });
+    mealPickDone = true;
+    renderMealPlanPicker();
+  }
+  if (event.target.closest("[data-mealplan-pick-back]")) {
+    const day = mealPickDay;
+    mealPickDay = null;
+    renderMealPlanPicker();
+    $(`[data-mealplan-day="${day}"]`)?.focus();
+  }
+  if (event.target.closest("[data-mealplan-pick-view]")) {
+    $("#mealplan-pick-dialog").close();
+    $("#recipe-dialog").close();
+    setPage("mealplan", { moveFocus: true });
+  }
+  if (event.target.closest('[data-action="plan-next-meal"]')) {
+    // The first open meal on the selected day, else the first one from today.
+    const dates = [selectedMealDate, ...upcomingDates(MEALPLAN_RANGE_DAYS)];
+    const next = dates
+      .flatMap((iso) => mealPlanMeals.map((meal) => ({ iso, meal: meal.key })))
+      .find(({ iso, meal }) => !state.mealPlan[iso]?.[meal]);
+    if (next) openRecipePicker(next.iso, next.meal);
+    else showToast("Every meal in the next four weeks is planned.");
+  }
+  const mealPlanAdd = event.target.closest("[data-mealplan-add]");
+  if (mealPlanAdd) {
+    const [iso, mealKey] = mealPlanAdd.dataset.mealplanAdd.split(":");
+    openRecipePicker(iso, mealKey);
+  }
+  const pickRecipe = event.target.closest("[data-pick-recipe]");
+  if (pickRecipe && recipePickTarget) {
+    recipePreviewId = pickRecipe.dataset.pickRecipe;
+    renderRecipePicker();
+    $("#recipe-pick-preview").scrollTop = 0;
+    $("[data-recipe-pick-confirm]")?.focus();
+  }
+  const pickMealTab = event.target.closest("[data-recipe-pick-meal]");
+  if (pickMealTab && recipePickTarget) {
+    recipePickTarget.meal = pickMealTab.dataset.recipePickMeal;
+    renderRecipePicker();
+    $(`[data-recipe-pick-meal="${recipePickTarget.meal}"]`)?.focus();
+  }
+  if (event.target.closest("[data-recipe-pick-back]") && recipePickTarget) {
+    const previewed = recipePreviewId;
+    recipePreviewId = null;
+    renderRecipePicker();
+    $(`[data-pick-recipe="${CSS.escape(previewed || "")}"]`)?.focus();
+  }
+  if (event.target.closest("[data-recipe-pick-confirm]") && recipePickTarget && recipePreviewId) {
+    const { day, meal } = recipePickTarget;
+    const recipeId = recipePreviewId;
+    $("#recipe-pick-dialog").close();
+    assignMealPlanSlot(day, meal, recipeId);
+  }
   const mealPlanRemove = event.target.closest("[data-mealplan-remove]");
-  if (mealPlanRemove) removeMealPlanDay(mealPlanRemove.dataset.mealplanRemove);
+  if (mealPlanRemove) {
+    const [iso, mealKey] = mealPlanRemove.dataset.mealplanRemove.split(":");
+    removeMealPlanSlot(iso, mealKey);
+  }
+  const mealDate = event.target.closest("[data-meal-date]");
+  if (mealDate) {
+    selectedMealDate = mealDate.dataset.mealDate;
+    renderMealPlan();
+  }
   const addShopping = event.target.closest("[data-add-shopping]");
   if (addShopping) {
     const item = state.inventory.find(
@@ -2069,6 +2858,9 @@ $("#global-search").addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   const query = normalized(event.currentTarget.value);
   if (!query) return;
+  const allergic = customAllergiesIn(query);
+  if (allergic.length)
+    showToast(`${allergic.join(", ")} is on your allergy list — recipes with it stay hidden.`);
   if (
     state.recipes.some((recipe) =>
       normalized(`${recipe.name} ${recipe.ingredients.join(" ")}`).includes(
@@ -2729,8 +3521,109 @@ $("#preferences-page").addEventListener("change", (event) => {
   savePreferences();
   render();
 });
+// "Something else?" allergies.
+function setCustomAllergyHint(message, tone = "") {
+  const hint = $("#custom-allergy-hint");
+  hint.textContent = message.charAt(0).toUpperCase() + message.slice(1);
+  hint.className = `custom-allergy-hint${tone ? ` custom-allergy-hint--${tone}` : ""}`;
+}
+$("#custom-allergy-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = $("#custom-allergy-input");
+  const term = cleanCustomAllergy(input.value);
+  if (!/[a-z0-9]/.test(term)) {
+    setCustomAllergyHint("Type the food you're allergic to, e.g. kiwi.", "error");
+    input.focus();
+    return;
+  }
+  const builtIn = builtInAllergenFor(term);
+  if (builtIn) {
+    // One of the checkboxes above already covers it, and catches more.
+    if (!state.prefs.allergies.includes(builtIn))
+      state.prefs.allergies = [...state.prefs.allergies, builtIn];
+    setCustomAllergyHint(
+      `${allergenLabel(builtIn)} is in the list above, so it's been turned on. It also catches related ingredients.`,
+      "success",
+    );
+  } else {
+    const list = state.prefs.customAllergies ?? [];
+    if (list.includes(term)) {
+      setCustomAllergyHint(`${term} is already in your list.`, "error");
+      input.select();
+      return;
+    }
+    if (list.length >= CUSTOM_ALLERGY_LIMIT) {
+      setCustomAllergyHint(`You can add up to ${CUSTOM_ALLERGY_LIMIT}. Remove one first.`, "error");
+      return;
+    }
+    state.prefs.customAllergies = [...list, term];
+    setCustomAllergyHint(`Recipes with ${term} are now hidden.`, "success");
+  }
+  input.value = "";
+  savePreferences();
+  render();
+  input.focus();
+});
+$("#custom-allergy-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-remove-allergy]");
+  if (!button) return;
+  const term = button.dataset.removeAllergy;
+  state.prefs.customAllergies = (state.prefs.customAllergies ?? []).filter((item) => item !== term);
+  savePreferences();
+  render();
+  setCustomAllergyHint(`${term} removed.`);
+  $("#custom-allergy-input").focus();
+});
+
+$("#recipe-pick-search").addEventListener("input", renderRecipePickList);
+$("#mealplan-strip").addEventListener("scroll", updateMealPlanMonth, { passive: true });
+$("#mealplan-prev").addEventListener("click", () => {
+  const strip = $("#mealplan-strip");
+  strip.scrollBy({ left: -strip.clientWidth, behavior: "smooth" });
+});
+$("#mealplan-next").addEventListener("click", () => {
+  const strip = $("#mealplan-strip");
+  strip.scrollBy({ left: strip.clientWidth, behavior: "smooth" });
+});
+$("#mealplan-today").addEventListener("click", () => {
+  selectedMealDate = todayISO();
+  renderMealPlan();
+  $("#mealplan-strip").scrollTo({ left: 0, behavior: "smooth" });
+});
+$("#recipe-pick-cal").addEventListener("click", (event) => {
+  if (!recipePickTarget) return;
+  if (event.target.closest("[data-recipe-pick-cal-toggle]")) {
+    recipePickCalOpen = !recipePickCalOpen;
+    if (recipePickCalOpen) recipePickMonth = recipePickTarget.day.slice(0, 7);
+    renderRecipePickCalendar();
+    $("[data-recipe-pick-cal-toggle]")?.focus();
+    return;
+  }
+  const dayButton = event.target.closest("[data-recipe-pick-day]");
+  if (dayButton && !dayButton.disabled) {
+    // Picking a day closes the calendar again.
+    recipePickTarget.day = dayButton.dataset.recipePickDay;
+    recipePickCalOpen = false;
+    renderRecipePicker();
+    $("[data-recipe-pick-cal-toggle]")?.focus();
+    return;
+  }
+  const monthButton = event.target.closest("[data-recipe-pick-month]");
+  if (monthButton && !monthButton.disabled) {
+    const [year, month] = recipePickMonth.split("-").map(Number);
+    const next = new Date(year, month - 1 + Number(monthButton.dataset.recipePickMonth), 1);
+    recipePickMonth = localISO(next).slice(0, 7);
+    renderRecipePickCalendar();
+    $(`[data-recipe-pick-month="${monthButton.dataset.recipePickMonth}"]`)?.focus();
+  }
+});
+$("#recipe-pick-dialog").addEventListener("close", () => {
+  recipePickTarget = null;
+  recipePreviewId = null;
+});
 $("#clear-preferences").addEventListener("click", () => {
   state.prefs = emptyPreferences();
+  setCustomAllergyHint("Recipes with these words in an ingredient are hidden too.");
   savePreferences();
   render();
   $("[data-pref-kind]").focus(); // the button is now disabled
@@ -2798,6 +3691,429 @@ window.addEventListener("beforeprint", preparePrint);
 window.addEventListener("afterprint", () => {
   document.body.classList.remove("printing-recipe");
   $("#print-area").replaceChildren();
+});
+
+// --- My recipes --------------------------------------------------------------
+// Recipes people add themselves (homemade or imported from a web page),
+// saved per household profile in this browser. Save to file / Load file
+// keep a copy on the computer or move them to another device.
+function loadMyRecipes() {
+  try {
+    return loadProfileRecipes(localStorage, state.activeAccountId);
+  } catch {
+    return [];
+  }
+}
+// Returns false if the browser refused (usually storage is full of photos).
+function saveMyRecipes() {
+  try {
+    saveProfileRecipes(localStorage, state.activeAccountId, state.myRecipes);
+    return true;
+  } catch {
+    showToast("Couldn't save: browser storage is full. Remove a photo or save your recipes to a file.");
+    return false;
+  }
+}
+// The recipe list is the profile's own recipes, then the built-in ones.
+function refreshRecipeList() {
+  state.recipes = [...(state.myRecipes || []), ...(state.baseRecipes || [])];
+}
+function sourceSite(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "the web";
+  }
+}
+
+function renderMyRecipes() {
+  const list = $("#my-recipes-list");
+  if (!list) return;
+  const mine = state.myRecipes || [];
+  $("#my-recipes-caption").textContent = mine.length
+    ? `${mine.length} saved in ${state.profile.name}'s profile. They also show in Recipe ideas below.`
+    : `Save your own recipes or ones from the web. They're kept in ${state.profile.name}'s profile.`;
+  $("#save-recipe-file").disabled = mine.length === 0;
+  list.innerHTML = mine
+    .map((recipe) => {
+      const match = recipeMatch(recipe);
+      return recipeCardHtml({
+        recipe,
+        ...match,
+        expiring: expiringItemsUsed(match.hits, state.inventory),
+        diet: checkRecipe(recipe, state.prefs),
+      });
+    })
+    .join("");
+}
+
+// The form, for a new recipe, an imported draft or editing a saved one.
+let editingRecipeId = null;
+let recipeFormDraft = { source: "homemade", sourceUrl: null, author: null, video: null, image: "" };
+
+function setRecipePhoto(image) {
+  image = isSafeImage(image) ? image : "";
+  recipeFormDraft.image = image;
+  const preview = $("#recipe-photo-preview");
+  preview.style.backgroundImage = image ? `url('${image}')` : "";
+  preview.classList.toggle("has-photo", Boolean(image));
+  $("#recipe-photo-remove").hidden = !image;
+}
+
+function openRecipeForm(recipe = null, { draft = null } = {}) {
+  const form = $("#recipe-form");
+  form.reset();
+  $("#recipe-form-error").textContent = "";
+  const source = recipe ?? draft;
+  editingRecipeId = recipe?.id ?? null;
+  recipeFormDraft = {
+    source: source?.source === "web" ? "web" : "homemade",
+    sourceUrl: source?.sourceUrl ?? null,
+    author: source?.author || null,
+    video: cleanVideo(source?.video),
+    image: "",
+  };
+  $("#recipe-form-title").textContent = recipe ? "Edit recipe" : draft ? "Check the imported recipe" : "New recipe";
+  $("#recipe-form-source").textContent = recipeFormDraft.video
+    ? `From ${recipeFormDraft.author || "TikTok"}. Check the details, then save. Steps can stay empty: the video plays next to the recipe.`
+    : recipeFormDraft.sourceUrl
+    ? `From ${sourceSite(recipeFormDraft.sourceUrl)}. Check the details, then save.`
+    : "Ingredients like “2 cups flour” are matched to your pantry and scale with servings.";
+  $("#recipe-form-delete").hidden = !recipe;
+  $("#recipe-category-suggestions").innerHTML = [...new Set(state.recipes.map((r) => r.category))]
+    .map((category) => `<option value="${escapeHtml(category)}"></option>`)
+    .join("");
+  if (source) {
+    form.elements.name.value = source.name ?? "";
+    form.elements.time.value = source.time ?? "";
+    form.elements.servings.value = source.servings ?? "";
+    form.elements.calories.value = source.calories ?? "";
+    form.elements.category.value = source.category === "My recipes" ? "" : (source.category ?? "");
+    form.elements.description.value = source.description ?? "";
+    form.elements.ingredients.value = (
+      recipe ? ingredientLines(recipe, formatAmount) : (source.ingredientLines ?? source.ingredients ?? [])
+    ).join("\n");
+    form.elements.steps.value = (source.steps ?? []).join("\n");
+  }
+  setRecipePhoto(source?.image ?? "");
+  $("#recipe-form-dialog").showModal();
+  form.elements.name.focus();
+}
+
+// Shrinks a photo so it fits in browser storage (max 900px, JPEG).
+async function photoToDataUrl(file) {
+  if (!file.type.startsWith("image/")) throw new Error("That file isn't a photo.");
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, 900 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    let quality = 0.82;
+    let data = canvas.toDataURL("image/jpeg", quality);
+    while (data.length > 250_000 && quality > 0.45) {
+      quality -= 0.1;
+      data = canvas.toDataURL("image/jpeg", quality);
+    }
+    return data;
+  } catch {
+    throw new Error("Couldn't read that photo. Try a JPEG or PNG.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+$("#recipe-photo-input").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    setRecipePhoto(await photoToDataUrl(file));
+    $("#recipe-form-error").textContent = "";
+  } catch (error) {
+    $("#recipe-form-error").textContent = error.message;
+  }
+});
+$("#recipe-photo-remove").addEventListener("click", () => setRecipePhoto(""));
+
+$("#recipe-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = Object.fromEntries(new FormData(form));
+  let recipe;
+  try {
+    recipe = buildRecipe(
+      { ...fields, image: recipeFormDraft.image },
+      {
+        id: editingRecipeId,
+        source: recipeFormDraft.source,
+        sourceUrl: recipeFormDraft.sourceUrl,
+        author: recipeFormDraft.author,
+        video: recipeFormDraft.video,
+      },
+    );
+  } catch (error) {
+    $("#recipe-form-error").textContent = error.message;
+    return;
+  }
+  if (editingRecipeId) {
+    storeRecipe(recipe, { replaceId: editingRecipeId });
+    return;
+  }
+  // The same link, or nearly the same recipe from the same creator, doesn't
+  // get a second card: ask which version to keep.
+  const duplicate = findDuplicateRecipe(recipe, state.myRecipes);
+  if (duplicate) {
+    askWhichToKeep(duplicate, recipe);
+    return;
+  }
+  if (state.myRecipes.length >= MY_RECIPE_LIMITS.recipes) {
+    $("#recipe-form-error").textContent = `A profile can hold up to ${MY_RECIPE_LIMITS.recipes} recipes. Save some to a file and remove them first.`;
+    return;
+  }
+  storeRecipe(recipe);
+});
+
+// Saves a recipe, either as a new card or in place of an existing one (which
+// keeps its id, so favorites and the meal plan still point at it).
+function storeRecipe(recipe, { replaceId = null } = {}) {
+  const previous = state.myRecipes;
+  if (replaceId) {
+    recipe = { ...recipe, id: replaceId };
+    state.myRecipes = state.myRecipes.map((item) => (item.id === replaceId ? recipe : item));
+  } else {
+    state.myRecipes = [recipe, ...state.myRecipes];
+  }
+  if (!saveMyRecipes()) {
+    state.myRecipes = previous;
+    $("#recipe-form-error").textContent = "Browser storage is full. Try a smaller photo or none.";
+    return false;
+  }
+  refreshRecipeList();
+  $("#recipe-form-dialog").close();
+  render();
+  showToast(replaceId ? `${recipe.name} updated.` : `${recipe.name} saved to My recipes.`);
+  return true;
+}
+
+function duplicateSummary(recipe) {
+  const from = recipe.author || (recipe.sourceUrl ? sourceSite(recipe.sourceUrl) : "You");
+  return `${recipe.ingredients.length} ingredients · ${recipe.steps.length} step${recipe.steps.length === 1 ? "" : "s"} · ${from}`;
+}
+
+function askWhichToKeep({ recipe: saved, reason }, incoming) {
+  const dialog = $("#duplicate-recipe-dialog");
+  $("#duplicate-recipe-title").textContent =
+    reason === "same-link" ? "You've already saved this recipe" : "This looks like one you've saved";
+  $("#duplicate-recipe-message").textContent =
+    reason === "same-link"
+      ? `“${saved.name}” came from the same link. Which version do you want to keep?`
+      : `“${saved.name}” is very close and from the same ${saved.author || saved.sourceUrl ? "creator" : "kitchen (yours)"}. Which version do you want to keep?`;
+  // The same link is the same recipe; a close match might not be.
+  $("#duplicate-keep-both").hidden = reason === "same-link";
+  $("#duplicate-saved-name").textContent = saved.name;
+  $("#duplicate-saved-meta").textContent = duplicateSummary(saved);
+  $("#duplicate-new-name").textContent = incoming.name;
+  $("#duplicate-new-meta").textContent = duplicateSummary(incoming);
+  dialog.returnValue = "";
+  dialog.addEventListener(
+    "close",
+    () => {
+      if (dialog.returnValue === "keep-new") {
+        storeRecipe(incoming, { replaceId: saved.id });
+      } else if (dialog.returnValue === "keep-both") {
+        if (state.myRecipes.length >= MY_RECIPE_LIMITS.recipes) {
+          $("#recipe-form-error").textContent = `A profile can hold up to ${MY_RECIPE_LIMITS.recipes} recipes. Save some to a file and remove them first.`;
+        } else {
+          storeRecipe(incoming);
+        }
+      } else if (dialog.returnValue === "keep-saved") {
+        $("#recipe-form-dialog").close();
+        showToast(`Kept your saved ${saved.name}.`);
+      }
+      // "Go back" leaves the form open to change things.
+    },
+    { once: true },
+  );
+  dialog.showModal();
+}
+
+document.querySelectorAll("[data-close-recipe-form]").forEach((button) =>
+  button.addEventListener("click", () => $("#recipe-form-dialog").close()),
+);
+
+// Deleting: asks first, then also clears it from favorites and the meal plan.
+$("#recipe-form-delete").addEventListener("click", () => {
+  const recipe = state.myRecipes.find((item) => item.id === editingRecipeId);
+  if (!recipe) return;
+  const dialog = $("#confirm-delete-dialog");
+  const eyebrow = dialog.querySelector(".eyebrow");
+  const oldEyebrow = eyebrow.textContent;
+  eyebrow.textContent = "MY RECIPES";
+  $("#confirm-delete-message").textContent = `${recipe.name} will be deleted from this profile. This can't be undone unless you saved it to a file.`;
+  dialog.returnValue = "";
+  dialog.addEventListener(
+    "close",
+    () => {
+      eyebrow.textContent = oldEyebrow;
+      if (dialog.returnValue !== "confirm") return;
+      state.myRecipes = state.myRecipes.filter((item) => item.id !== recipe.id);
+      saveMyRecipes();
+      state.favorites.recipes = state.favorites.recipes.filter((id) => id !== recipe.id);
+      saveFavorites();
+      // Take it out of every planned meal (the plan is { date: { meal: id } }).
+      for (const [iso, meals] of Object.entries(state.mealPlan)) {
+        mealPlanMeals.forEach(({ key }) => {
+          if (meals?.[key] === recipe.id) meals[key] = null;
+        });
+        if (mealPlanMeals.every(({ key }) => !meals?.[key])) delete state.mealPlan[iso];
+      }
+      saveMealPlan();
+      refreshRecipeList();
+      $("#recipe-form-dialog").close();
+      render();
+      showToast(`${recipe.name} deleted.`);
+    },
+    { once: true },
+  );
+  dialog.showModal();
+});
+
+document.addEventListener("click", (event) => {
+  const edit = event.target.closest("[data-edit-my-recipe]");
+  if (!edit) return;
+  const recipe = state.myRecipes.find((item) => item.id === edit.dataset.editMyRecipe);
+  if (!recipe) return;
+  if ($("#recipe-dialog").open) $("#recipe-dialog").close();
+  openRecipeForm(recipe);
+});
+$("#new-recipe").addEventListener("click", () => openRecipeForm());
+
+// Import from a link: the server reads the page, then the form opens with
+// what it found so it can be checked before saving.
+let importController = null;
+// For a TikTok link whose caption the server couldn't get, the caption box
+// appears; importing again with it empty saves just the video.
+let captionAskedFor = null;
+function showCaptionField(show) {
+  $("#import-caption-field").hidden = !show;
+}
+$("#import-recipe-link").addEventListener("click", () => {
+  $("#import-link-form").reset();
+  captionAskedFor = null;
+  showCaptionField(false);
+  setImportStatus("");
+  $("#import-link-dialog").showModal();
+  $("#import-link-form").elements.url.focus();
+});
+function setImportStatus(message, tone = "") {
+  const status = $("#import-link-status");
+  status.className = `barcode-status${tone ? ` barcode-status--${tone}` : ""}`;
+  status.textContent = message;
+}
+document.querySelectorAll("[data-close-import]").forEach((button) =>
+  button.addEventListener("click", () => $("#import-link-dialog").close()),
+);
+$("#import-link-dialog").addEventListener("close", () => {
+  importController?.abort();
+  importController = null;
+  $("#import-link-submit").disabled = false;
+});
+$("#import-link-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const raw = event.currentTarget.elements.url.value.trim();
+  const caption = event.currentTarget.elements.caption.value.trim();
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (!/^https?:$/.test(url.protocol) || !url.hostname.includes(".")) throw new Error();
+  } catch {
+    setImportStatus("Paste the full address of a recipe page, starting with https://", "error");
+    return;
+  }
+  importController?.abort();
+  const controller = new AbortController();
+  importController = controller;
+  $("#import-link-submit").disabled = true;
+  setImportStatus(caption ? "Reading the caption…" : `Reading ${sourceSite(url.href)}…`);
+  try {
+    const { recipe, needsCaption } = await importRecipeFromUrl(url.href, caption);
+    if (controller.signal.aborted) return;
+    if (needsCaption && captionAskedFor !== url.href) {
+      captionAskedFor = url.href;
+      showCaptionField(true);
+      setImportStatus(
+        "TikTok didn't share this video's caption. Paste it below and press Import again, or press Import with it empty to fill in the recipe yourself while the video plays.",
+        "note",
+      );
+      $("#import-link-form").elements.caption.focus();
+      return;
+    }
+    // A cover picture from TikTok is shrunk to fit in browser storage.
+    if (recipe.image?.startsWith("data:")) {
+      try {
+        recipe.image = await photoToDataUrl(await (await fetch(recipe.image)).blob());
+      } catch {
+        recipe.image = "";
+      }
+    }
+    if (controller.signal.aborted) return;
+    $("#import-link-dialog").close();
+    openRecipeForm(null, { draft: { ...recipe, source: "web", sourceUrl: recipe.sourceUrl || url.href } });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    setImportStatus(
+      error.code === "NETWORK_ERROR"
+        ? "Importing needs the CookItUp server. Start it (cd Server, then npm run dev) and try again."
+        : error.message || "Couldn't import that page.",
+      "error",
+    );
+  } finally {
+    if (importController === controller) {
+      importController = null;
+      $("#import-link-submit").disabled = false;
+    }
+  }
+});
+
+// Save to file / Load file.
+$("#save-recipe-file").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(recipeFile(state.myRecipes, state.profile.name), null, 2)], {
+    type: "application/json",
+  });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `cookitup-recipes-${state.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "profile"}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showToast(`${state.myRecipes.length} recipe${state.myRecipes.length === 1 ? "" : "s"} saved to a file.`);
+});
+$("#load-recipe-file").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const { recipes, skipped } = readRecipeFile(await file.text());
+    const previous = state.myRecipes;
+    const result = mergeRecipes(state.myRecipes, recipes);
+    state.myRecipes = result.recipes;
+    if (!saveMyRecipes()) {
+      state.myRecipes = previous;
+      return;
+    }
+    refreshRecipeList();
+    render();
+    const parts = [`${result.added} recipe${result.added === 1 ? "" : "s"} added`];
+    if (recipes.length - result.added) parts.push(`${recipes.length - result.added} already saved`);
+    if (skipped) parts.push(`${skipped} couldn't be read`);
+    showToast(`${parts.join(", ")}.`);
+  } catch (error) {
+    showToast(error.message);
+  }
 });
 
 const initialPage = location.hash.slice(1);

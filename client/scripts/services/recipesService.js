@@ -31,6 +31,14 @@ export async function getRecipeSubstitutions(input) {
   return api.post('/api/recipes/ai/substitutions', input);
 }
 
+// Reads a recipe from a web page. Runs on the server: browsers can't read
+// other websites. Returns { recipe } with the fields of a recipe draft; for a
+// TikTok link, needsCaption is true when TikTok didn't send the caption (it
+// can then be pasted in and sent as caption).
+export async function importRecipeFromUrl(url, caption = "") {
+  return api.post("/api/recipes/import", caption ? { url, caption } : { url });
+}
+
 // Recipe creation is not part of the implemented backend contract yet.
 export async function addItem(item) {
   if (getDataMode() === "api") {
